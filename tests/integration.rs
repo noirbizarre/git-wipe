@@ -1930,6 +1930,11 @@ fn configure_lock_fixture(dir: &tempfile::TempDir) {
 #[test]
 fn yes_removes_lock_only_worktrees_with_git_and_worktrunk() {
     for backend in ["--no-worktrunk", "--worktrunk"] {
+        // Match existing real-worktrunk tests: its Windows cross-filesystem fallback
+        // leaves the checkout in place, independently of lock-file classification.
+        if cfg!(not(unix)) && backend == "--worktrunk" {
+            continue;
+        }
         if backend == "--worktrunk"
             && !StdCommand::new("wt")
                 .arg("--version")
@@ -2025,12 +2030,17 @@ fn fresh_ignored_churn_still_protects_an_old_worktree_with_min_age() {
                 .success()
         );
         let old = SystemTime::now() - Duration::from_secs(7 * 86_400);
-        std::fs::File::open(wt.join("README.md"))
+        // Windows requires write access on handles used to set file timestamps.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(wt.join("README.md"))
             .unwrap()
             .set_modified(old)
             .unwrap();
         std::fs::write(wt.join(file), "regenerable churn").unwrap();
-        std::fs::File::open(wt.join(file))
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(wt.join(file))
             .unwrap()
             .set_modified(SystemTime::now())
             .unwrap();
@@ -2055,7 +2065,9 @@ fn fresh_ignored_churn_still_protects_an_old_worktree_with_min_age() {
         assert!(wt.exists());
 
         // Once the ignored churn is old too, the same age guard permits cleanup.
-        std::fs::File::open(wt.join(file))
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(wt.join(file))
             .unwrap()
             .set_modified(old)
             .unwrap();

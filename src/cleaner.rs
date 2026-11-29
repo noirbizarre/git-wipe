@@ -1770,8 +1770,9 @@ mod tests {
         let wt = git
             .worktree_list()?
             .into_iter()
-            .find(|wt| wt.path == path)
-            .unwrap();
+            // Git resolves macOS temp-directory aliases differently from tempfile.
+            .find(|wt| wt.branch.as_deref() == Some("feature/locked-wt"))
+            .expect("fixture branch should have a registered worktree");
         std::fs::write(path.join("authored.txt"), "keep me")?;
         assert!(remove_worktree(&git, &wt, false, false, false, true, false).is_err());
         assert_eq!(
