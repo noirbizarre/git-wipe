@@ -49,15 +49,6 @@ fn warn(ui: &Ui, report: &mut Report, message: &str) {
     report.push_warning(message);
 }
 
-/// Join fragments as `a`, `a and b`, or `a, b and c`.
-fn join_with_and(parts: &[String]) -> String {
-    match parts {
-        [] => String::new(),
-        [only] => only.clone(),
-        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
-    }
-}
-
 /// Options controlling cleaner behaviour, derived from CLI flags.
 #[derive(Debug, Clone, Default)]
 pub struct CleanerOptions {
@@ -723,19 +714,6 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                 defaults.push(false);
             }
 
-            // Heading.
-            let mut found: Vec<String> = Vec::new();
-            if has_merged {
-                found.push(format!("{} merged local branch(es)", merged.len()));
-            }
-            if has_gone {
-                found.push(format!("{} with a deleted upstream", gone.len()));
-            }
-            if has_orphans {
-                found.push(format!("{} orphan worktree(s)", orphan_actionable.len()));
-            }
-            ui.heading(&format!("Found {}:", join_with_and(&found)));
-
             let prompt = local_prompt(has_merged || has_gone, has_orphans);
 
             let selected = if opts.yes {
@@ -877,11 +855,8 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
             // what's happening.
             for branch in &auto_force {
                 force_map.insert(branch.clone(), (false, true));
-                let wt = &wt_map[branch];
                 ui.muted(&format!(
-                    "Auto force-deleting '{}' ({}); commits not reachable from any merge target.",
-                    branch,
-                    tilde_path(&wt.path),
+                    "Auto force-deleting '{branch}'; commits not reachable from any merge target."
                 ));
             }
             if !problematic.is_empty() {
@@ -904,10 +879,6 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                     .collect();
                 let f_defaults: Vec<bool> = vec![opts.force; problematic.len()];
 
-                ui.heading(&format!(
-                    "{} worktree(s) need forced removal:",
-                    problematic.len()
-                ));
                 let f_selected = if opts.yes {
                     if opts.force {
                         f_values.clone()
@@ -916,7 +887,7 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                     }
                 } else {
                     ui.multi_select(
-                        "Select worktrees to force-remove (unselected will be skipped)",
+                        "Select worktrees to force-remove",
                         &f_values,
                         &f_labels,
                         &f_defaults,
@@ -1310,7 +1281,10 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
             let merged = merged.candidates;
 
             if merged.is_empty() {
-                ui.muted(&format!("No merged remote branches on '{remote}'."));
+                ui.muted(&format!(
+                    "No merged remote branches on {}.",
+                    console::style(remote).cyan()
+                ));
                 report.remotes.push(RemoteReport {
                     remote: remote.clone(),
                     merged: Vec::new(),
