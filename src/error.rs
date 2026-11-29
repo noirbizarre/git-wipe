@@ -18,7 +18,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 #[non_exhaustive]
 pub enum Error {
     /// Reading or writing a file failed.
-    #[error("failed to access `{path}`")]
+    #[error("failed to access {path}")]
     #[diagnostic(code(git_wipe::error::io))]
     Io {
         /// The path that could not be accessed.

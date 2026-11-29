@@ -23,6 +23,7 @@ use crate::branches::{Effort, Filter, find_gone_local, find_merged_local, resolv
 use crate::duration::MinAge;
 use crate::forge::{ForgeSetting, ForgeSource};
 use crate::git::Git;
+use crate::message::Message;
 use crate::parallel;
 use crate::report::{StatusEntry, StatusFlag, StatusKind, StatusReport, path_string};
 use crate::size::{Size, format_bytes};
@@ -152,9 +153,9 @@ pub fn scan(
         find_merged_local(git, filter, opts.effort, opts.jobs, forge)
     })?;
     for warning in &merged.warnings {
-        ui.warning(warning);
+        ui.warning(&warning.terminal());
     }
-    warnings.extend(merged.warnings.iter().cloned());
+    warnings.extend(merged.warnings.iter().map(ToString::to_string));
     let merged_set: HashSet<&str> = merged.candidates.iter().map(String::as_str).collect();
     let pr_set: HashSet<&str> = merged.pr_merged.iter().map(String::as_str).collect();
     let closed_set: HashSet<&str> = merged.pr_closed.iter().map(String::as_str).collect();
@@ -207,9 +208,11 @@ pub fn scan(
     let mut unmerged: HashMap<&str, bool> = HashMap::new();
     for (probe, branch) in probes.into_iter().zip(&to_probe) {
         let value = probe.unwrap_or_else(|err| {
-            let message = format!("Could not check whether '{branch}' has unmerged commits: {err}");
-            ui.warning(&message);
-            warnings.push(message);
+            let message = Message::new("Could not check whether ")
+                .value(branch)
+                .text(format!(" has unmerged commits: {err}"));
+            ui.warning(&message.terminal());
+            warnings.push(message.to_string());
             true
         });
         unmerged.insert(branch.as_str(), value);
@@ -233,12 +236,11 @@ pub fn scan(
             Ok(true) => flags.dirty = true,
             Ok(false) => flags.clean = true,
             Err(err) => {
-                let message = format!(
-                    "Could not check the status of '{}': {err}",
-                    tilde_path(&wt.path)
-                );
-                ui.warning(&message);
-                warnings.push(message);
+                let message = Message::new("Could not check the status of ")
+                    .value(tilde_path(&wt.path))
+                    .text(format!(": {err}"));
+                ui.warning(&message.terminal());
+                warnings.push(message.to_string());
             }
         }
         // An orphan has no live branch left to compare against.

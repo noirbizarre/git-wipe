@@ -20,6 +20,7 @@ mod config;
 mod duration;
 mod forge;
 mod git;
+mod message;
 mod parallel;
 mod pid;
 mod process;
@@ -235,7 +236,7 @@ fn is_cancelled(err: &anyhow::Error) -> bool {
 /// [`GitErrorKind`] computed once when the command fails, which
 /// [`ui::Ui::report_failure`] reads too, so every failure path agrees on *what*
 /// went wrong. The wording differs on purpose: `report_failure` words a
-/// per-item failure ("cannot delete 'x'"), whereas this renders a fatal error
+/// per-item failure ("cannot delete x"), whereas this renders a fatal error
 /// that has no target, and forge errors ([`forge::ForgeError`]) read as the
 /// tail of a warning sentence, hence their lower case.
 fn report_error(ui: &ui::Ui, err: &anyhow::Error) {
@@ -246,7 +247,7 @@ fn report_error(ui: &ui::Ui, err: &anyhow::Error) {
         Some(GitErrorKind::Auth) => {
             format!("Authentication error: {}", short_cause(err))
         }
-        _ => format!("{err}"),
+        _ => message::terminal_error(err.as_ref()),
     };
 
     ui.error(&headline);
@@ -254,7 +255,7 @@ fn report_error(ui: &ui::Ui, err: &anyhow::Error) {
     // Print the rest of the causal chain (skipping the headline we already
     // rendered). Each cause is dimmed for readability.
     for cause in err.chain().skip(1) {
-        ui.muted(&format!("  caused by: {cause}"));
+        ui.muted(&format!("  caused by: {}", message::terminal_error(cause)));
     }
 }
 

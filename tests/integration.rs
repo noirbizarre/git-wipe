@@ -233,6 +233,48 @@ mod busy_worktrees {
     }
 
     #[test]
+    fn busy_skip_notices_color_the_path_without_quotes() {
+        let dir = init_repo();
+        configure(&dir);
+        // Git reports canonical paths, including macOS's /var -> /private/var alias.
+        let wt = add_merged_worktree(&dir, "feature/busy", "busy-é")
+            .canonicalize()
+            .unwrap();
+        let child = sleep_at(&wt);
+        for no_color in [false, true] {
+            let mut args = vec![
+                "--yes",
+                "--check-busy",
+                "--local-only",
+                "--no-fetch",
+                "--no-pull",
+                "--no-worktrunk",
+            ];
+            if no_color {
+                args.push("--no-color");
+            }
+            let (success, text) = output_in_terminal(dir.path(), &args, &[("FORCE_COLOR", "1")]);
+            assert!(success, "{text:?}");
+            let plain = console::strip_ansi_codes(&text);
+            assert!(
+                plain.contains(&format!(
+                    "Skipping busy worktree {}: pid {} (sleep)",
+                    wt.display(),
+                    child.0.id()
+                )),
+                "{plain}"
+            );
+            assert_eq!(
+                text.contains(&format!("\x1b[36m{}\x1b[0m", wt.display())),
+                !no_color,
+                "{text:?}"
+            );
+            assert!(wt.exists());
+            assert!(git_branches(&dir).contains(&"feature/busy".to_string()));
+        }
+    }
+
+    #[test]
     fn running_inside_a_worktree_and_idle_shells_do_not_pin_it() {
         let dir = init_repo();
         configure(&dir);
@@ -294,6 +336,242 @@ fn output_in_terminal(
     reader.read_to_string(&mut output).unwrap();
     let success = child.wait().unwrap().success();
     (success, output.replace("\r\n", "\n"))
+}
+
+#[test]
+#[cfg(unix)]
+fn diagnostics_keep_their_colors_when_only_stderr_is_a_terminal() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+
+    let dir = init_repo();
+    configure(&dir);
+    for (args, value, expected, succeeds) in [
+        (
+            vec!["config", "set", "jobs", "invalid"],
+            "invalid",
+            "invalid is not a number",
+            false,
+        ),
+        (
+            vec!["--remote", "missing"],
+            "missing",
+            "unknown remote missing;",
+            false,
+        ),
+    ] {
+        for no_color in [false, true] {
+            let pty = nix::pty::openpty(None, None).unwrap();
+            let mut reader = BufReader::new(std::fs::File::from(pty.master));
+            // macOS can discard unread output when the last slave closes; retain our own handle.
+            let mut slave = std::fs::File::from(pty.slave);
+            let mut command = StdCommand::new(assert_cmd::cargo::cargo_bin!("git-wipe"));
+            command
+                .current_dir(dir.path())
+                .args(&args)
+                .stderr(Stdio::from(slave.try_clone().unwrap()));
+            if no_color {
+                command.arg("--no-color");
+            }
+            for key in [
+                "NO_COLOR",
+                "FORCE_COLOR",
+                "CLICOLOR",
+                "CLICOLOR_FORCE",
+                "CI",
+            ] {
+                command.env_remove(key);
+            }
+            command.env("TERM", "xterm-256color");
+            // output() pipes stdout while the diagnostic stream retains its own terminal.
+            let output = command.output().unwrap();
+            drop(command);
+            assert_eq!(output.status.success(), succeeds);
+            assert!(output.stdout.is_empty());
+            // An explicit terminator lets us drain the short diagnostic without closing the slave.
+            slave.write_all(b"\0").unwrap();
+            let mut bytes = Vec::new();
+            reader.read_until(0, &mut bytes).unwrap();
+            assert_eq!(bytes.pop(), Some(0));
+            let text = String::from_utf8(bytes).unwrap();
+            assert!(
+                console::strip_ansi_codes(&text).contains(expected),
+                "{text:?}"
+            );
+            assert_eq!(
+                text.contains(&format!("\x1b[36m{value}\x1b[0m")),
+                !no_color,
+                "{text:?}"
+            );
+        }
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn terminal_diagnostics_color_values_without_quotes_and_keep_json_plain() {
+    let dir = init_repo();
+    configure(&dir);
+    for (args, value, expected) in [
+        (
+            vec!["config", "set", "unknown-setting", "true"],
+            "unknown-setting",
+            "unknown configuration key unknown-setting",
+        ),
+        (
+            vec!["config", "set", "branch.main.unknown", "true"],
+            "branch.main.unknown",
+            "unknown branch key branch.main.unknown",
+        ),
+        (
+            vec!["config", "set", "jobs", "not-a-number"],
+            "not-a-number",
+            "not-a-number is not a number",
+        ),
+        (
+            vec!["config", "set", "checkbusy", "not-a-boolean"],
+            "not-a-boolean",
+            "not-a-boolean is not a boolean",
+        ),
+        (
+            vec!["--remote", "missing"],
+            "missing",
+            "unknown remote missing;",
+        ),
+        (
+            vec![
+                "--forge-repo",
+                "not-a-repository",
+                "--forge=auto",
+                "--no-fetch",
+                "--no-pull",
+            ],
+            "not-a-repository",
+            "invalid forge repository not-a-repository:",
+        ),
+    ] {
+        for no_color in [false, true] {
+            let mut args = args.clone();
+            if no_color {
+                args.push("--no-color");
+            }
+            let (success, text) = output_in_terminal(dir.path(), &args, &[("FORCE_COLOR", "1")]);
+            assert!(!success, "{args:?}: {text:?}");
+            let plain = console::strip_ansi_codes(&text);
+            assert!(plain.contains(expected), "{args:?}: {plain}");
+            assert!(!plain.contains(&format!("'{value}'")), "{plain}");
+            assert_eq!(
+                text.contains(&format!("\x1b[36m{value}\x1b[0m")),
+                !no_color,
+                "{args:?}: {text:?}"
+            );
+            if no_color {
+                assert!(!text.contains('\x1b'), "{text:?}");
+            }
+        }
+        let mut json_args = args;
+        json_args.push("--json");
+        let (success, text) = output_in_terminal(dir.path(), &json_args, &[("FORCE_COLOR", "1")]);
+        assert!(!success, "{text:?}");
+        let plain = console::strip_ansi_codes(&text);
+        let doc: serde_json::Value = serde_json::from_str(&plain).unwrap();
+        // Escaped ANSI sequences survive JSON parsing, unlike the document's syntax colors.
+        let serialized = doc.to_string();
+        assert!(!serialized.contains("\\u001b"), "{doc}");
+        assert_eq!(doc["status"], "error", "{doc}");
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn shared_worktree_warnings_color_only_terminal_output() {
+    let dir = init_repo();
+    configure(&dir);
+    // Compare against Git's canonical spelling of temporary paths on macOS too.
+    let wt = add_merged_worktree(&dir, "feature/broken-index", "broken-index-é")
+        .canonicalize()
+        .unwrap();
+    let index = StdCommand::new("git")
+        .args(["rev-parse", "--git-path", "index"])
+        .current_dir(&wt)
+        .output()
+        .unwrap();
+    assert!(index.status.success());
+    std::fs::write(
+        String::from_utf8(index.stdout).unwrap().trim(),
+        "broken index",
+    )
+    .unwrap();
+    for command in [
+        vec!["status"],
+        vec![
+            "--yes",
+            "--dry-run",
+            "--local-only",
+            "--no-fetch",
+            "--no-pull",
+            "--no-worktrunk",
+        ],
+    ] {
+        let (success, text) = output_in_terminal(dir.path(), &command, &[("FORCE_COLOR", "1")]);
+        assert!(success, "{text:?}");
+        assert!(
+            text.contains(&format!("\x1b[36m{}\x1b[0m", wt.display())),
+            "{text:?}"
+        );
+        let mut args = command;
+        args.push("--json");
+        let (success, text) = output_in_terminal(dir.path(), &args, &[("FORCE_COLOR", "1")]);
+        assert!(success, "{text:?}");
+        let plain = console::strip_ansi_codes(&text);
+        let doc: serde_json::Value = serde_json::from_str(&plain).unwrap();
+        let warnings = doc["warnings"].as_array().unwrap();
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.as_str().unwrap().contains("Could not check")),
+            "{doc}"
+        );
+        for warning in warnings {
+            assert!(!warning.as_str().unwrap().contains('\x1b'), "{warning}");
+            assert!(
+                !warning
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("'{}'", wt.display())),
+                "{warning}"
+            );
+        }
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn failed_fetches_color_the_target_red_without_quotes() {
+    let dir = init_repo();
+    configure(&dir);
+    let remote = StdCommand::new("git")
+        .args(["remote", "add", "broken"])
+        .arg(dir.path().join("missing-remote"))
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(remote.status.success());
+    for no_color in [false, true] {
+        let mut args = vec!["--yes", "--remote-only", "--no-pull", "--no-worktrunk"];
+        if no_color {
+            args.push("--no-color");
+        }
+        let (success, text) = output_in_terminal(dir.path(), &args, &[("FORCE_COLOR", "1")]);
+        assert!(success, "{text:?}");
+        let plain = console::strip_ansi_codes(&text);
+        assert!(plain.contains("Failed to fetch from broken:"), "{plain}");
+        assert_eq!(
+            text.contains("\x1b[31mbroken\x1b[0m"),
+            !no_color,
+            "{text:?}"
+        );
+    }
 }
 
 #[test]
@@ -1631,7 +1909,7 @@ fn invalid_remote_deletion_overrides_fail_before_fetching_or_deleting_local_bran
     );
     for (args, expected) in [
         (vec!["--remote-only"], "wipe.noremote"),
-        (vec!["--remote", "missing"], "unknown remote 'missing'"),
+        (vec!["--remote", "missing"], "unknown remote missing"),
     ] {
         for json in [false, true] {
             let mut command = Command::cargo_bin("git-wipe").unwrap();
@@ -3132,7 +3410,7 @@ fn gone_upstream_detection_runs_in_dry_run_without_fetch() {
         .assert()
         .success()
         .stderr(predicate::str::contains(
-            "(dry-run) Would delete local branch 'feature/gone'",
+            "(dry-run) Would delete local branch feature/gone",
         ));
 
     assert!(branches_in(&work_path).contains(&"feature/gone".to_string()));

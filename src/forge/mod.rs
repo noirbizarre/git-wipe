@@ -39,6 +39,7 @@ pub use setting::{ForgeKind, ForgeSetting};
 pub use url::RemoteUrl;
 
 use crate::git::Git;
+use crate::message::Message;
 
 /// Why a forge could not be consulted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,7 +132,7 @@ fn token_from_env(names: &[&str]) -> Option<String> {
 /// Identification is purely textual: it needs no network and no credentials,
 /// which is also what repository setup relies on. `Err` carries the reason a
 /// remote is not supported.
-pub fn connect(setting: ForgeSetting, url: &str) -> Result<Box<dyn Forge>, String> {
+pub fn connect(setting: ForgeSetting, url: &str) -> Result<Box<dyn Forge>, Message> {
     let (kind, project) = identify(setting, url)?;
     let agent = http::agent();
     Ok(match kind {
@@ -142,18 +143,22 @@ pub fn connect(setting: ForgeSetting, url: &str) -> Result<Box<dyn Forge>, Strin
 }
 
 /// Work out which forge, and which project on it, a remote URL names.
-pub fn identify(setting: ForgeSetting, url: &str) -> Result<(ForgeKind, RemoteUrl), String> {
-    let project = RemoteUrl::parse(url)
-        .ok_or_else(|| format!("'{url}' is not an owner/repository URL of a forge"))?;
+pub fn identify(setting: ForgeSetting, url: &str) -> Result<(ForgeKind, RemoteUrl), Message> {
+    let project = RemoteUrl::parse(url).ok_or_else(|| {
+        Message::default()
+            .value(url)
+            .text(" is not an owner/repository URL of a forge")
+    })?;
     let kind = match setting {
-        ForgeSetting::Off => return Err("forge detection is off".to_string()),
+        ForgeSetting::Off => return Err("forge detection is off".into()),
         ForgeSetting::Kind(kind) => kind,
         ForgeSetting::Auto => ForgeKind::detect_host(&project.host).ok_or_else(|| {
-            format!(
-                "cannot tell which forge '{}' runs; set {}.forge to github, gitlab, gitea or forgejo",
-                project.host,
-                crate::config::SECTION
-            )
+            Message::new("cannot tell which forge ")
+                .value(&project.host)
+                .text(format!(
+                    " runs; set {}.forge to github, gitlab, gitea or forgejo",
+                    crate::config::SECTION
+                ))
         })?,
     };
     Ok((kind, project))
@@ -202,7 +207,7 @@ pub enum ForgeOutcome {
     /// found" and left to the git strategies.
     Resolved(HashMap<String, RequestState>),
     /// No provider fits this remote. Not worth a warning on its own.
-    Unsupported(String),
+    Unsupported(Message),
     /// The forge could not be consulted. Worth a warning, then git alone.
     Unavailable(ForgeError),
     /// An earlier call failed and already warned; no verdict or new warning.
@@ -236,7 +241,7 @@ enum Slot {
         /// Branches already asked about, found or not.
         asked: HashSet<String>,
     },
-    Unsupported(String),
+    Unsupported(Message),
     /// Failed once and reported: later calls answer "nothing", silently.
     Failed,
 }
@@ -262,16 +267,21 @@ impl RemoteForges {
                     git.remote_url(remote)
                 };
                 let slot = match url {
-                    Err(_) => {
-                        Slot::Unsupported(format!("cannot read the URL of remote '{remote}'"))
-                    }
+                    Err(_) => Slot::Unsupported(
+                        Message::new("cannot read the URL of remote ").value(remote),
+                    ),
                     Ok(url) => match connect(setting, &url) {
                         Ok(forge) => Slot::Ready {
                             forge,
                             heads: HashMap::new(),
                             asked: HashSet::new(),
                         },
-                        Err(reason) => Slot::Unsupported(format!("remote '{remote}': {reason}")),
+                        Err(reason) => Slot::Unsupported(
+                            Message::new("remote ")
+                                .value(remote)
+                                .text(": ")
+                                .append(&reason),
+                        ),
                     },
                 };
                 (remote.clone(), slot)
@@ -297,7 +307,7 @@ impl ForgeSource for RemoteForges {
     fn finished_requests(&self, remote: &str, tips: &HashMap<String, String>) -> ForgeOutcome {
         let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
         let Some(slot) = slots.get_mut(remote) else {
-            return ForgeOutcome::Unsupported(format!("unknown remote '{remote}'"));
+            return ForgeOutcome::Unsupported(Message::new("unknown remote ").value(remote));
         };
 
         let failure = match slot {
@@ -387,7 +397,7 @@ mod tests {
                 asked: HashSet::new(),
             },
         );
-        slots.insert("odd".to_string(), Slot::Unsupported("odd host".to_string()));
+        slots.insert("odd".to_string(), Slot::Unsupported("odd host".into()));
         RemoteForges {
             remotes: vec!["origin".to_string(), "odd".to_string()],
             slots: Mutex::new(slots),
@@ -520,7 +530,7 @@ mod tests {
         let forges = forges_with(fake(&[]));
         assert!(matches!(
             forges.finished_requests("odd", &tips(&[("a", "1")])),
-            ForgeOutcome::Unsupported(reason) if reason == "odd host"
+            ForgeOutcome::Unsupported(reason) if &*reason == "odd host"
         ));
         assert!(matches!(
             forges.finished_requests("nope", &tips(&[("a", "1")])),

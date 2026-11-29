@@ -272,27 +272,30 @@ impl Ui {
     ) -> crate::git::GitErrorKind {
         use crate::git::{GitCommandError, GitErrorKind};
 
-        let styled = console::style(target).red();
+        let styled = console::style(target).for_stderr().red();
         if let Some(gerr) = err.downcast_ref::<GitCommandError>() {
             let cause = gerr.short_cause();
             match gerr.kind {
                 GitErrorKind::Network => {
                     self.error(&format!(
-                        "Network error: cannot {action} '{styled}' ({cause})."
+                        "Network error: cannot {action} {styled} ({cause})."
                     ));
                 }
                 GitErrorKind::Auth => {
                     self.error(&format!(
-                        "Authentication failed while trying to {action} '{styled}': {cause}"
+                        "Authentication failed while trying to {action} {styled}: {cause}"
                     ));
                 }
                 GitErrorKind::Other => {
-                    self.error(&format!("Failed to {action} '{styled}': {cause}"));
+                    self.error(&format!("Failed to {action} {styled}: {cause}"));
                 }
             }
             gerr.kind
         } else {
-            self.error(&format!("Failed to {action} '{styled}': {err}"));
+            self.error(&format!(
+                "Failed to {action} {styled}: {}",
+                crate::message::terminal_error(err.as_ref())
+            ));
             GitErrorKind::Other
         }
     }

@@ -11,6 +11,7 @@ use crate::branches::Effort;
 use crate::duration::MinAge;
 use crate::forge::{self, ForgeSetting};
 use crate::git::Git;
+use crate::message::Message;
 use crate::size::Size;
 use crate::ui::Ui;
 
@@ -37,10 +38,12 @@ fn parse_patterns(input: &str) -> Vec<String> {
 /// to be a mistake than a request, and `--jobs 0` is refused by clap for the
 /// same reason.
 fn parse_jobs(input: &str) -> Result<u32> {
-    let jobs: u32 = input
-        .trim()
-        .parse()
-        .with_context(|| format!("'{input}' is not a number"))?;
+    let jobs: u32 = input.trim().parse().map_err(|err| {
+        Message::default()
+            .value(input)
+            .text(" is not a number")
+            .context(anyhow::Error::new(err))
+    })?;
     if jobs == 0 {
         anyhow::bail!("must be at least 1");
     }
@@ -49,8 +52,11 @@ fn parse_jobs(input: &str) -> Result<u32> {
 
 /// Parse a configuration value with git's own boolean spellings.
 fn parse_bool(input: &str) -> Result<bool> {
-    crate::git::parse_git_bool(input).with_context(|| {
-        format!("'{input}' is not a boolean (use true/false, yes/no, on/off or 1/0)")
+    crate::git::parse_git_bool(input).ok_or_else(|| {
+        Message::default()
+            .value(input)
+            .text(" is not a boolean (use true/false, yes/no, on/off or 1/0)")
+            .into()
     })
 }
 
@@ -93,10 +99,15 @@ pub fn validate_value(key: &str, value: &str) -> Result<()> {
         "forge" => {
             value.parse::<ForgeSetting>()?;
         }
-        _ => anyhow::bail!(
-            "unknown key '{key}', expected one of: protected, ignore, remote, worktrunk, \
-             noremote, ignorelocks, checkbusy, effort, minage, minsize, jobs, forge, forgerepo"
-        ),
+        _ => {
+            return Err(Message::new("unknown key ")
+                .value(key)
+                .text(
+                    ", expected one of: protected, ignore, remote, worktrunk, \
+             noremote, ignorelocks, checkbusy, effort, minage, minsize, jobs, forge, forgerepo",
+                )
+                .into());
+        }
     }
     Ok(())
 }
@@ -119,9 +130,10 @@ pub fn normalize_key(key: &str) -> Result<String> {
                 suffix.to_ascii_lowercase()
             ));
         }
-        anyhow::bail!(
-            "unknown branch key '{key}'; use branch.<name>.wipe-protected or branch.<name>.wipe-ignored"
-        );
+        return Err(Message::new("unknown branch key ")
+            .value(key)
+            .text("; use branch.<name>.wipe-protected or branch.<name>.wipe-ignored")
+            .into());
     }
     let short = lower.strip_prefix("wipe.").unwrap_or(&lower);
     anyhow::ensure!(
@@ -141,7 +153,9 @@ pub fn normalize_key(key: &str) -> Result<String> {
                 | "jobs"
                 | "forge"
         ),
-        "unknown configuration key '{key}'; see `git wipe config set --help`"
+        Message::new("unknown configuration key ")
+            .value(key)
+            .text("; see `git wipe config set --help`")
     );
     Ok(format!("wipe.{short}"))
 }
@@ -506,7 +520,10 @@ impl Config {
 
         if protected.is_empty() {
             protected.push("main".to_string());
-            ui.muted("  Defaulting to protecting 'main'.");
+            ui.muted(&format!(
+                "  Defaulting to protecting {}.",
+                console::style("main").for_stderr().cyan()
+            ));
         }
 
         // ── Ignored branches ─────────────────────────────────────────
