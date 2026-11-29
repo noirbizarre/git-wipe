@@ -236,7 +236,10 @@ mod busy_worktrees {
     fn busy_skip_notices_color_the_path_without_quotes() {
         let dir = init_repo();
         configure(&dir);
-        let wt = add_merged_worktree(&dir, "feature/busy", "busy-é");
+        // Git reports canonical paths, including macOS's /var -> /private/var alias.
+        let wt = add_merged_worktree(&dir, "feature/busy", "busy-é")
+            .canonicalize()
+            .unwrap();
         let child = sleep_at(&wt);
         for no_color in [false, true] {
             let mut args = vec![
@@ -338,7 +341,7 @@ fn output_in_terminal(
 #[test]
 #[cfg(unix)]
 fn diagnostics_keep_their_colors_when_only_stderr_is_a_terminal() {
-    use std::io::Read;
+    use std::io::{BufRead, BufReader, Write};
     use std::process::Stdio;
 
     let dir = init_repo();
@@ -359,12 +362,14 @@ fn diagnostics_keep_their_colors_when_only_stderr_is_a_terminal() {
     ] {
         for no_color in [false, true] {
             let pty = nix::pty::openpty(None, None).unwrap();
-            let mut reader = std::fs::File::from(pty.master);
+            let mut reader = BufReader::new(std::fs::File::from(pty.master));
+            // macOS can discard unread output when the last slave closes; retain our own handle.
+            let mut slave = std::fs::File::from(pty.slave);
             let mut command = StdCommand::new(assert_cmd::cargo::cargo_bin!("git-wipe"));
             command
                 .current_dir(dir.path())
                 .args(&args)
-                .stderr(Stdio::from(pty.slave));
+                .stderr(Stdio::from(slave.try_clone().unwrap()));
             if no_color {
                 command.arg("--no-color");
             }
@@ -383,10 +388,12 @@ fn diagnostics_keep_their_colors_when_only_stderr_is_a_terminal() {
             drop(command);
             assert_eq!(output.status.success(), succeeds);
             assert!(output.stdout.is_empty());
-            let mut text = String::new();
-            let result = reader.read_to_string(&mut text);
-            // Linux PTY masters report EIO, rather than EOF, after the last slave closes.
-            assert!(result.is_ok() || result.unwrap_err().raw_os_error() == Some(nix::libc::EIO));
+            // An explicit terminator lets us drain the short diagnostic without closing the slave.
+            slave.write_all(b"\0").unwrap();
+            let mut bytes = Vec::new();
+            reader.read_until(0, &mut bytes).unwrap();
+            assert_eq!(bytes.pop(), Some(0));
+            let text = String::from_utf8(bytes).unwrap();
             assert!(
                 console::strip_ansi_codes(&text).contains(expected),
                 "{text:?}"
@@ -475,7 +482,10 @@ fn terminal_diagnostics_color_values_without_quotes_and_keep_json_plain() {
 fn shared_worktree_warnings_color_only_terminal_output() {
     let dir = init_repo();
     configure(&dir);
-    let wt = add_merged_worktree(&dir, "feature/broken-index", "broken-index-é");
+    // Compare against Git's canonical spelling of temporary paths on macOS too.
+    let wt = add_merged_worktree(&dir, "feature/broken-index", "broken-index-é")
+        .canonicalize()
+        .unwrap();
     let index = StdCommand::new("git")
         .args(["rev-parse", "--git-path", "index"])
         .current_dir(&wt)
