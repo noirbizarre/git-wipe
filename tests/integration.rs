@@ -17,9 +17,13 @@ use common::{
 // ── CLI basics ───────────────────────────────────────────────────────
 
 // Unix PTYs preserve stream bytes; ConPTY adds its own screen-control styling,
-// which cannot establish whether JSON itself emitted ANSI under --no-color.
+// which cannot establish whether the binary itself emitted ANSI under --no-color.
 #[cfg(unix)]
-fn json_in_terminal(dir: &std::path::Path, args: &[&str], env: &[(&str, &str)]) -> (bool, String) {
+fn output_in_terminal(
+    dir: &std::path::Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+) -> (bool, String) {
     use std::io::Read;
 
     let pair = portable_pty::native_pty_system()
@@ -30,7 +34,14 @@ fn json_in_terminal(dir: &std::path::Path, args: &[&str], env: &[(&str, &str)]) 
     command.args(args);
     // Each child owns its color policy, independent of the developer's shell
     // and console's process-wide capability cache.
-    for key in ["NO_COLOR", "FORCE_COLOR", "CLICOLOR", "CLICOLOR_FORCE"] {
+    // Clap treats CI terminals as color-capable even when TERM is dumb.
+    for key in [
+        "NO_COLOR",
+        "FORCE_COLOR",
+        "CLICOLOR",
+        "CLICOLOR_FORCE",
+        "CI",
+    ] {
         command.env_remove(key);
     }
     command.env("TERM", "xterm-256color");
@@ -46,6 +57,79 @@ fn json_in_terminal(dir: &std::path::Path, args: &[&str], env: &[(&str, &str)]) 
     reader.read_to_string(&mut output).unwrap();
     let success = child.wait().unwrap().success();
     (success, output.replace("\r\n", "\n"))
+}
+
+#[test]
+#[cfg(unix)]
+fn terminal_help_is_colored_and_respects_color_opt_outs() {
+    let dir = TempDir::new().unwrap();
+    for args in [
+        vec!["--help"],
+        vec!["-h"],
+        vec!["setup", "--help"],
+        vec!["config", "--help"],
+        vec!["config", "set", "--help"],
+        vec!["help", "config"],
+    ] {
+        for (env, colored) in [
+            (vec![], true),
+            (vec![("NO_COLOR", "1")], false),
+            (vec![("NO_COLOR", ""), ("CLICOLOR_FORCE", "1")], false),
+            (vec![("TERM", "dumb")], false),
+        ] {
+            let (success, output) = output_in_terminal(dir.path(), &args, &env);
+            assert!(success, "{args:?}: {output}");
+            assert!(output.contains("Usage:"), "{output}");
+            assert_eq!(
+                output.contains('\x1b'),
+                colored,
+                "{args:?}, {env:?}: {output:?}"
+            );
+        }
+        for before in [false, true] {
+            // Clap's generated `help` command accepts a command path, not flags.
+            if args[0] == "help" && !before {
+                continue;
+            }
+            let mut args = args.clone();
+            args.insert(if before { 0 } else { args.len() }, "--no-color");
+            let (success, output) =
+                output_in_terminal(dir.path(), &args, &[("CLICOLOR_FORCE", "1")]);
+            assert!(success, "{args:?}: {output}");
+            assert!(!output.contains('\x1b'), "{args:?}: {output:?}");
+        }
+    }
+    let (success, output) = output_in_terminal(
+        dir.path(),
+        &["config", "set", "--help", "--", "--no-color"],
+        &[],
+    );
+    assert!(success, "{output}");
+    assert!(output.contains('\x1b'), "{output:?}");
+}
+
+#[test]
+fn piped_help_is_plain_and_keeps_the_same_content() {
+    for args in [
+        vec!["--help"],
+        vec!["config", "--help"],
+        vec!["setup", "-h"],
+    ] {
+        let output = Command::cargo_bin("git-wipe")
+            .unwrap()
+            .args(args)
+            .env_remove("NO_COLOR")
+            .env_remove("FORCE_COLOR")
+            .env_remove("CLICOLOR_FORCE")
+            .env("TERM", "xterm-256color")
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(text.contains("Usage:"));
+        assert!(!text.contains('\x1b'), "{text:?}");
+        assert!(output.stderr.is_empty());
+    }
 }
 
 #[test]
@@ -80,7 +164,7 @@ fn terminal_json_is_pretty_and_respects_color_overrides() {
         ),
         (vec!["config", "list", "--json"], vec![], true),
     ] {
-        let (success, output) = json_in_terminal(dir.path(), &args, &env);
+        let (success, output) = output_in_terminal(dir.path(), &args, &env);
         assert!(success, "{output}");
         assert_eq!(
             output.contains('\x1b'),
@@ -104,7 +188,7 @@ fn fatal_terminal_json_respects_the_explicit_color_override() {
         if no_color {
             args.push("--no-color");
         }
-        let (success, output) = json_in_terminal(dir.path(), &args, &[("FORCE_COLOR", "1")]);
+        let (success, output) = output_in_terminal(dir.path(), &args, &[("FORCE_COLOR", "1")]);
         assert!(!success);
         assert_eq!(output.contains('\x1b'), !no_color);
         let plain = console::strip_ansi_codes(&output);
@@ -2603,6 +2687,32 @@ fn json_reports_fatal_error_outside_a_repository() {
             .unwrap()
             .contains("Not a git repository")
     );
+}
+
+#[test]
+fn setup_json_refuses_to_prompt_and_reports_the_setup_action() {
+    let dir = init_repo();
+    let output = Command::cargo_bin("git-wipe")
+        .unwrap()
+        .args(["setup", "--json"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    assert!(output.stderr.is_empty());
+    let doc: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(doc["status"], "error");
+    assert_eq!(doc["action"], "setup");
+    assert_eq!(doc["target"], "wipe");
+    assert!(!doc["errors"].as_array().unwrap().is_empty());
+    Command::cargo_bin("git-wipe")
+        .unwrap()
+        .args(["config", "list", "--json"])
+        .current_dir(dir.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\"configured\":false"));
 }
 
 #[test]

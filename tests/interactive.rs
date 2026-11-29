@@ -818,7 +818,7 @@ fn setup_preserves_editable_defaults_and_accepts_empty_patterns() {
                 "https://github.com/example/example.git",
             ],
         );
-        let mut session = Session::start(&dir, &["config", "setup", "--no-color"]);
+        let mut session = Session::start(&dir, &["setup", "--no-color"]);
         session.expect("Which branches should be protected from deletion?");
         session.send(b"\r");
         session.expect("Additional patterns to protect");
@@ -867,7 +867,7 @@ fn setup_confirmation_buttons_support_arrow_navigation() {
             "https://github.com/example/example.git",
         ],
     );
-    let mut session = Session::start(&dir, &["config", "setup", "--no-color"]);
+    let mut session = Session::start(&dir, &["setup", "--no-color"]);
     session.expect("Which branches should be protected from deletion?");
     session.send(b"\r");
     session.expect("Additional patterns to protect");
@@ -901,7 +901,7 @@ fn narrow_confirmations_keep_both_buttons_on_one_row() {
                 "https://github.com/example/example.git",
             ],
         );
-        let mut args = vec!["config", "setup"];
+        let mut args = vec!["setup"];
         if !color {
             args.push("--no-color");
         }
@@ -1034,7 +1034,7 @@ fn terminal_verbose_and_json_modes_do_not_animate_fetch_or_pull() {
 fn cancelling_text_input_does_not_save_partial_setup() {
     for cancel in [b"\x1b", b"\x03"] {
         let dir = init_repo();
-        let mut session = Session::start(&dir, &["config", "setup", "--no-color"]);
+        let mut session = Session::start(&dir, &["setup", "--no-color"]);
         session.expect("Which branches should be protected from deletion?");
         session.send(b"\r");
         session.expect("Additional patterns to protect");

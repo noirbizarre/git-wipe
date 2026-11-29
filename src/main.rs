@@ -33,14 +33,14 @@ mod worktrees;
 use std::process::ExitCode;
 
 use anyhow::{Context, Result};
-use clap::Parser;
+use clap::{CommandFactory, FromArgMatches};
 
 use cli::{Cli, Command, ConfigAction};
 use git::{GitCommandError, GitErrorKind};
 use report::Report;
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = parse_cli();
 
     // Before any `Style` or `Term` is built: `console` caches the colour
     // decision per stream on first use, so a later call would be a no-op.
@@ -77,6 +77,7 @@ fn main() -> ExitCode {
     let json = cli.json;
     // Retain command identity so fatal responses use the invoked schema.
     let result = match &cli.command {
+        Some(Command::Setup) => config::Config::interactive_setup(&git, &ui).map(|_| ()),
         Some(Command::Config { action }) => {
             handle_config_command(&git, &ui, json, cli.no_color, action.clone())
         }
@@ -95,6 +96,24 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn parse_cli() -> Cli {
+    let args: Vec<_> = std::env::args_os().collect();
+    // Clap exits while parsing help, before the parsed runtime color flag exists.
+    // Stop at `--` so positional text cannot accidentally disable styling.
+    let no_color = std::env::var_os("NO_COLOR").is_some()
+        || args
+            .iter()
+            .skip(1)
+            .take_while(|arg| *arg != "--")
+            .any(|arg| arg == "--no-color");
+    let mut command = Cli::command();
+    if no_color {
+        command = command.color(clap::ColorChoice::Never);
+    }
+    let matches = command.get_matches_from(args);
+    Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit())
 }
 
 /// Render a user-cancelled run, as text or as a JSON document.
@@ -127,6 +146,10 @@ fn emit_fatal_json(cli: &Cli, git: &git::Git, err: &anyhow::Error) {
 fn fatal_document(cli: &Cli, git: &git::Git, err: &anyhow::Error) -> Result<serde_json::Value> {
     let error = report::ReportError::new("run", "repository", err);
     match &cli.command {
+        Some(Command::Setup) => Ok(serde_json::json!({
+            "version": Report::VERSION, "status": "error",
+            "action": "setup", "target": "wipe", "errors": [error]
+        })),
         Some(Command::Status { .. }) => {
             let mut response = report::StatusReport::new(Vec::new(), Vec::new());
             response.status = report::Status::Error;
@@ -361,7 +384,9 @@ fn handle_config_command(
                     );
                 }
                 None => {
-                    ui.muted("No configuration found. Run `git wipe` to start the setup wizard.");
+                    ui.muted(
+                        "No configuration found. Run `git wipe setup` to start the setup wizard.",
+                    );
                 }
             }
             Ok(())
@@ -480,11 +505,6 @@ fn handle_config_command(
             ));
             Ok(())
         }
-
-        ConfigAction::Setup => {
-            config::Config::interactive_setup(git, ui)?;
-            Ok(())
-        }
     };
     result?;
     if json && let Some(response) = response {
@@ -511,7 +531,6 @@ fn config_mutation_report(action: &ConfigAction) -> Option<report::ConfigMutatio
         ConfigAction::Unprotect { branch } => ("unprotect", branch.as_str(), None),
         ConfigAction::Ignore { branch } => ("ignore", branch.as_str(), None),
         ConfigAction::Unignore { branch } => ("unignore", branch.as_str(), None),
-        ConfigAction::Setup => ("setup", "wipe", None),
     };
     Some(report::ConfigMutationReport {
         status: report::Status::Success,
@@ -599,7 +618,7 @@ fn handle_clean(git: &git::Git, ui: &ui::Ui, cli: &Cli) -> Result<()> {
         config::Config::try_load(git)?.ok_or_else(|| {
             anyhow::anyhow!(
                 "git-wipe is not configured in this repository. \
-                 Run `git wipe` once interactively to complete the setup wizard."
+                 Run `git wipe setup` interactively to complete the setup wizard."
             )
         })?
     } else if cli.dry_run {
@@ -755,6 +774,7 @@ fn resolve_worktrunk(git: &git::Git, ui: &ui::Ui, cli: &Cli, cfg: &config::Confi
 mod tests {
     use super::*;
     use crate::git::{GitCommandError, GitErrorKind};
+    use clap::Parser;
 
     fn git_err(kind: GitErrorKind, stderr: &str) -> anyhow::Error {
         anyhow::Error::new(GitCommandError {
