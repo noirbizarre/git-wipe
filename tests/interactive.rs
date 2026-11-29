@@ -313,6 +313,50 @@ fn forced_removal_keeps_metadata_in_options_but_only_names_in_the_accepted_summa
 }
 
 #[test]
+fn removal_spinners_color_branch_and_orphan_worktree_paths() {
+    for orphan in [false, true] {
+        for no_color in [false, true] {
+            let dir = candidates();
+            let path = dir.path().join("linked-alpha").canonicalize().unwrap();
+            if orphan {
+                git(&dir, &["update-ref", "-d", "refs/heads/alpha"]);
+            }
+            let bin = tempfile::tempdir().unwrap();
+            let wt = bin.path().join("wt");
+            // Wait for terminal input so the spinner remains observable without timing sleeps.
+            std::fs::write(&wt, "#!/bin/sh\nif [ \"$1\" = --version ]; then exit 0; fi\nread -r answer </dev/tty\nexec git worktree remove --force ./linked-alpha\n").unwrap();
+            std::fs::set_permissions(&wt, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+                .unwrap();
+            let mut args = vec![
+                "--yes",
+                "--local-only",
+                "--no-fetch",
+                "--no-pull",
+                "--worktrunk",
+            ];
+            if no_color {
+                args.push("--no-color");
+            }
+            let mut session =
+                Session::start_with_size_and_path(&dir, &args, 30, 140, Some(bin.path()));
+            let title = format!("Removing worktree {}…", path.display());
+            session.expect_screen(&title, |screen| screen.contents().contains(&title));
+            assert_eq!(
+                session
+                    .text()
+                    .contains(&format!("\x1b[36m{}\x1b[0m", path.display())),
+                !no_color,
+                "{:?}",
+                session.text()
+            );
+            session.write_keys(b"\n");
+            session.finish(true);
+            assert!(!path.exists());
+        }
+    }
+}
+
+#[test]
 fn automatic_force_deletion_reports_the_branch_without_its_worktree_path() {
     let dir = init_repo();
     configure(&dir);

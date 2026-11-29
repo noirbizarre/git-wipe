@@ -1037,7 +1037,10 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                             });
                         } else {
                             let result = ui.spinner(
-                                &format!("Removing worktree {}…", tilde_path(&wt.path)),
+                                &format!(
+                                    "Removing worktree {}…",
+                                    console::style(tilde_path(&wt.path)).for_stderr().cyan()
+                                ),
                                 || {
                                     remove_worktree(
                                         git,
@@ -1159,7 +1162,10 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                         });
                     } else {
                         let result = ui.spinner(
-                            &format!("Removing worktree {}…", tilde_path(&wt.path)),
+                            &format!(
+                                "Removing worktree {}…",
+                                console::style(tilde_path(&wt.path)).for_stderr().cyan()
+                            ),
                             || {
                                 remove_worktree(
                                     git,
