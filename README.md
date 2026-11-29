@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/noirbizarre/git-wipe/main/docs/images/logo.svg" alt="git-wipe" width="360">
+  <img src="https://raw.githubusercontent.com/noirbizarre/git-wipe/main/docs/images/logo.svg" alt="git-wipe">
 </p>
 
 <p align="center"><strong>Wipe out merged local branches and worktrees</strong></p>
@@ -35,30 +35,13 @@ configured remotes. It also handles orphaned worktree cleanup.
 
 ## Features
 
-- Delete local and remote branches that have been merged
-- Read-only inventory of branches and worktrees (`git wipe status`) -- no fetch, no prompts, no changes
-- Worktree cleanup: unified prompt for branches with worktrees and orphaned worktrees
-- Respects locked worktrees: skips removal with an informational message --
-  unless the lock reason embeds a pid that is no longer running, in which
-  case the stale lock is cleared automatically
-- Min-age guard (`--min-age`): never removes a worktree changed too recently
-- Worktree size reporting and a `--min-size` guard/filter (`--size` shows sizes without filtering)
-- Glob pattern support for protected branches (e.g. `release/*`)
-- Per-branch protection via git config (`branch.<name>.wipe-protected`)
-- Ignore branch patterns entirely (`wipe.ignore`) -- never fetched, never analysed
-- Multiple merge detection strategies (fast merge, rebase-aware via `git cherry`, tree SHA comparison, empty
-  three-dot diff, patch-ID matching, simulated merge, squash-merge detection, and deleted-upstream detection)
-- Tunable detection thoroughness with `--effort <1-3>` (speed vs accuracy)
-- Optional, opt-in forge lookup (`--forge`): GitHub, GitLab, Gitea and Forgejo are asked whether a branch's
-  pull/merge request was merged or closed, including squash and rebase merges -- networked, never on
-  by default, and never fatal
-- Parallel analysis (`--jobs`, defaults to the CPU count) with byte-identical results at any job count
-- Automatic fast-forward of target branches before detection (with `--no-pull` to skip)
-- Optional [worktrunk](https://worktrunk.dev) integration for worktree removal (triggers pre/post-remove hooks)
-- Interactive setup wizard on first run
-- JSON output (`--json`) for scripting and integration
-- Configuration stored in git config (`[wipe]` section)
-- Safety-first: `--force-with-lease` for remote deletions
+- **Clean up branches and worktrees** locally and on configured remotes, including orphaned worktrees.
+- **Inspect before acting** with interactive selection, `--dry-run`, or the read-only `git wipe status`.
+- **Protect ongoing work** with protected and ignored branch patterns, worktree guards, and leased remote deletions.
+- **Find rewritten merges** with tunable detection and optional [forge lookup](#forge-detection) for
+  GitHub, GitLab, Gitea and Forgejo.
+- **Fit your workflow** with first-run setup, git config, JSON output, and optional
+  [worktrunk](https://worktrunk.dev) integration.
 
 ## Installation
 
@@ -90,9 +73,7 @@ From a checkout:
 cargo install --path .
 ```
 
-The crate, the binary and the git subcommand all share one name: installing
-`git-wipe` puts a `git-wipe` binary on your PATH, which git dispatches as
-`git wipe`.
+Installing `git-wipe` makes the `git wipe` command available.
 
 ### Man pages and completions
 
@@ -136,28 +117,15 @@ relevant file into your shell's completion directory.
 Run `git wipe` with no arguments: it works interactively, showing what it found
 and prompting before every destructive step.
 
-In selection lists, use the arrow keys to navigate, Space to toggle an item,
-and Enter to accept the checked items (including an empty selection). Type
-directly to filter branch names by a case-insensitive substring (or paths for
-orphan worktrees); checked items stay selected when hidden by the search.
-PageUp/PageDown jump through these searchable lists without changing checked items.
-Ctrl+A or Home inverts the entire
-selection, including hidden items. Esc clears a search, or cancels when the search
-is empty; Ctrl+C cancels immediately. A yellow `>` marks the focused row; checked
-branches and checkboxes are green, while unchecked ones use the terminal's default
-color. Worktree paths and status details appear as dim descriptions on the same
-line as each branch, regardless of selection, and shorten to fit narrow terminals.
-Accepted summaries show branch names only. Short remote lists do not enable search.
+In selection lists:
 
-Confirmation prompts accept `y` or `n`, with Enter accepting the displayed
-default; arrow keys move between the Yes/No buttons before Enter confirms.
-Setup text fields are pre-filled and editable: erase the text to clear
-an optional pattern list. Esc or Ctrl+C cancels setup without saving changes.
+- **Arrow keys** move; **Space** toggles an item; **Enter** accepts the checked items, including an empty selection.
+- **Type** to filter branch names or orphan-worktree paths. Hidden items stay selected.
+- **PageUp/PageDown** jump through searchable lists; **Ctrl+A** or **Home** inverts the entire selection.
+- **Esc** clears the search, or cancels if it is empty. **Ctrl+C** cancels immediately.
 
-Fetch and pull progress updates in place on terminals: the heading changes from
-a spinner to a completion marker, and each pending item becomes its result.
-Redirected output and `--verbose` print only the final blocks, without animation
-or repeated progress messages.
+Short remote lists do not enable search. Confirmation prompts accept `y` or `n`; Enter accepts the displayed default.
+Setup fields are pre-filled and editable. Esc or Ctrl+C cancels setup without saving.
 
 ```sh
 # Interactive mode (prompts for confirmation at each step)
@@ -185,36 +153,27 @@ git wipe --json
 git wipe status
 ```
 
-The rest of the flags tune scope (`--local-only`, `--no-worktrees`, …), merge
-detection (`--effort`, `--jobs`) and worktree safety (`--min-age`). Rather than
-repeat them
-here, where they would drift, the complete reference is generated from the same
-definition as the binary: run `git wipe -h` for the summary, or `man git-wipe`
-for the full manual — see
-[Man pages and completions](#man-pages-and-completions) above.
+Other flags tune scope (`--local-only`, `--no-worktrees`, …), detection (`--effort`, `--jobs`),
+and worktree safety (`--min-age`). Run `git wipe -h` for a summary or `man git-wipe` for the full reference.
+See [Man pages and completions](#man-pages-and-completions) for installation.
 
 Busy-worktree protection is **enabled by default**. A live process whose current working directory
 is in a worktree (including a subdirectory) keeps that worktree and its branch from being removed,
 even with `--yes` or `--json`. The skip message identifies its PID and command name.
 Explicit `--force` bypasses Busy, but other guards such as locks and age/size limits still apply.
 
-`--check-busy` / `--no-check-busy` override `wipe.checkbusy`; when both flags occur, the last wins.
-Disabling the check skips process-table scanning entirely, for cleanup and `status` alike.
-Otherwise one snapshot is shared across all worktrees. Linux uses `/proc`; macOS/BSD use `lsof`
-and bulk process metadata. If detection is unavailable, cleanup proceeds without the Busy guard.
-Windows currently has no process-cwd detection, so the Busy guard does not fire there.
-Interactive shells and git-wipe's own process ancestry are excluded so parked terminals do not pin
-finished checkouts. Detection is best-effort: open files alone do not count, and processes starting
-after the snapshot may be missed.
+Use `--check-busy` / `--no-check-busy` to override `wipe.checkbusy` (last flag wins).
+Disabling it skips process scanning for both cleanup and `status`.
+
+Detection is best-effort on Linux and macOS/BSD; it is unavailable on Windows.
+Interactive shells and git-wipe's own process ancestry are excluded. Open files alone do not count,
+and processes starting after the scan may be missed. If detection is unavailable, cleanup proceeds without this guard.
 
 ### Status
 
-`git wipe status` (alias `git wipe list`) answers "what is lying around in this
-repository?" without doing anything about it. It never fetches, never prompts
-and never modifies a thing, so it is safe to run from a shell prompt, a hook or
-a script — including in a repository git-wipe has never been configured in,
-where it falls back to protecting `main` and `master` instead of starting the
-setup wizard.
+`git wipe status` (alias `git wipe list`) lists branches and worktrees without fetching, prompting, or changing anything.
+
+It also works before setup: unconfigured repositories default to protecting `main` and `master`.
 
 ```console
 $ git wipe status
@@ -304,11 +263,9 @@ disables ANSI styling in every command.
 
 ### JSON output
 
-`--json` prints a single JSON document describing everything that was detected
-and done. Human-readable logs are suppressed; stdout carries the document alone,
-so it is safe to pipe. The document is pretty-printed with colors on supported
-terminals and compact and uncolored when piped or redirected. `NO_COLOR` or
-`--no-color` disables colors without changing the layout.
+`--json` prints a single document describing what was detected and done, with no human-readable logs.
+Output is formatted and colored on supported terminals, compact and uncolored when piped.
+Use `NO_COLOR` or `--no-color` to disable colors.
 
 ```sh
 git wipe --json | jq '.summary'
@@ -316,11 +273,12 @@ git wipe --json --dry-run | jq '.local.branches[] | select(.reason == "gone")'
 git wipe config list --json | jq '.protected'
 ```
 
-Because prompts would hang a non-interactive caller, `--json` implies `--yes`:
-deleted-upstream branches stay opt-in behind `--delete-gone`, forced removal of
-dirty worktrees stays opt-in behind `--force`, and a repository
-that has never been configured is an error rather than a setup wizard (run
-`git wipe` once interactively first).
+**`--json` implies `--yes` and can delete branches and worktrees.** Add `--dry-run` to preview cleanup,
+or use `git wipe status --json` for a read-only inventory.
+
+- Deleted-upstream branches still require `--delete-gone` for unattended cleanup.
+- Dirty worktrees still require `--force`.
+- Unconfigured repositories return an error instead of starting setup. Run `git wipe` interactively first.
 
 | Field | Description |
 | --- | --- |
@@ -431,24 +389,6 @@ resolved are `null`. Configuration errors contain `version`, `status: "error"`,
 `action`, `target`, and `errors` instead of a cleanup report.
 
 ## Configuration
-
-> [!IMPORTANT]
-> This project was called `git-synchronizer` and its command was `git sync`,
-> which stored its settings in a `[sync]` section. Nothing is read from `[sync]`
-> any more, and there is no automatic migration: a repository configured under
-> the old name reads as unconfigured and drops you into the setup wizard.
->
-> To carry an existing configuration over, rename the section and the
-> per-branch flags:
->
-> ```sh
-> git config --get-regexp '^sync\.'                  # what you have
-> git config --get-regexp '^branch\..*\.sync-'       # and the per-branch flags
-> ```
->
-> then re-enter them under `wipe.*` / `branch.<name>.wipe-*`, or edit
-> `.git/config` directly and change `[sync]` to `[wipe]`, `sync-protected` to
-> `wipe-protected` and `sync-ignored` to `wipe-ignored`.
 
 Configuration is read from the `[wipe]` section of your git config at any
 scope (local, global or system). Every `git wipe config` subcommand **writes**
@@ -754,246 +694,65 @@ configuration. Settings the wizard does not ask about (`effort`, `minage`,
 
 ## How it works
 
-The cleanup runs in four sequential phases, each of which can be skipped via
-CLI flags:
+Cleanup runs in four steps:
 
-1. **Fetch & prune remotes** -- runs `git fetch --prune <remote>` for each
-   configured remote (every remote when `wipe.remote` is unset), pruning
-   deleted remote-tracking branches. Skipped with `--no-fetch`.
+1. **Fetch and prune.** Refresh configured remotes and remove stale remote-tracking refs.
+   Uses all remotes when `wipe.remote` is unset. Skip with `--no-fetch`.
 
-2. **Pull / fast-forward target branches** -- fast-forwards each protected
-   branch to its remote-tracking upstream so that merge detection operates on
-   up-to-date refs. The strategy varies depending on the branch state:
-   - *Current branch*: `git pull --ff-only` in the working directory.
-   - *Checked out in another worktree*: `git pull --ff-only` run from that
-     worktree directory (works with both plain git and worktrunk-managed
-     worktrees).
-   - *Not checked out*: `git fetch <remote> <ref>:<branch>` to update the
-     local ref without any checkout.
+2. **Update merge targets.** Fast-forward protected branches to their upstreams, including those in other worktrees.
+   Branches without upstreams are skipped; divergence produces a warning, never a reset. Skip with `--no-pull`.
 
-   Branches without upstream tracking info are silently skipped. If a
-   fast-forward fails (e.g. the branch has diverged), a warning is printed
-   and the remaining branches are still processed.
-   Skipped with `--no-pull`.
+3. **Clean local branches and worktrees.** Find cleanup candidates and let you choose what to remove.
+   Worktrees are removed before their branches. Skip local cleanup with `--remote-only`,
+   or worktree removal with `--no-worktrees`.
 
-3. **Delete merged local branches & clean worktrees** -- identifies branches
-   merged into any protected branch (both glob-pattern and per-branch
-   protected) using several complementary strategies, applied from cheapest to
-   most expensive and stopping as soon as one matches. How many of them run is
-   controlled by `--effort` (or `wipe.effort`), each level including the
-   previous ones. The same levels drive remote-branch detection in step 4.
-   With `--forge`, [the forge](#forge-detection) is asked before any of them,
-   and they only judge what it leaves undecided:
+4. **Clean remote branches.** Offer remote candidates for deletion using `--force-with-lease`.
+   Skip with `--local-only` or your [remote deletion preference](#remote-deletion-preferences).
+   Use `--remote <NAME>` to choose deletion destinations for one run.
 
-   Effort 1 (fastest):
+`git wipe status` only runs detection against existing refs: no fetch, updates, prompts, or deletions.
 
-   - *Standard detection*: `git branch --merged <target>` catches fast-forward
-     and regular merges.
+### Merge detection
 
-   Effort 2 (default):
+Protected branches are merge targets; ignored branches are excluded. Local and remote cleanup use the same effort levels,
+set with `--effort` or `wipe.effort`. Each level includes the previous ones:
 
-   - *Rebase-aware detection*: `git cherry <target> <branch>` catches
-     rebased branches by checking whether every commit has already been
-     applied upstream.
-   - *Tree SHA comparison*: compares `git rev-parse <ref>^{tree}` between
-     the target and branch -- the cheapest content-equality check.
-   - *Empty three-dot diff*: `git diff --quiet <target>...<branch>` catches
-     branches whose own commits net out to no content change relative to their
-     fork point (a commit and its revert, a pure history rewrite, a branch
-     created but never meaningfully advanced).
+| Effort | Checks |
+| --- | --- |
+| `1` — fastest | Ancestry: fast-forward and regular merges |
+| `2` — default | Also checks rebased commits, identical trees, and branches with no net change since their fork point |
+| `3` — most thorough | Adds patch matching, simulated merges, and squash-merge detection; noticeably slower |
 
-   Effort 3 (most thorough, noticeably slower):
+Simulated merges require Git 2.38 or later; on older versions the other checks still run.
+`--jobs` controls parallel analysis, without changing results.
 
-   - *Patch-ID matching*: compares `git patch-id --stable` fingerprints of the
-     branch's commits against those recently applied on the target, catching
-     branches re-applied under different SHAs (rebase + reword, partial
-     cherry-pick, history rewrite).
-   - *Simulated merge*: `git merge-tree --write-tree <target> <branch>` --
-     if merging the branch would produce exactly the target's current tree,
-     the branch adds nothing. Handles squash merges even after the target has
-     advanced with unrelated changes. Requires git 2.38 or later; on older
-     versions this strategy fails with a warning and the others still run.
-   - *Squash-merge detection*: compares the patch-ID of the branch's combined
-     diff against the target's recent commits, catching multi-commit branches
-     collapsed into a single squash commit.
+With opt-in [forge detection](#forge-detection), the forge is asked first over the network.
+Merged **and closed-unmerged** requests can qualify for cleanup; offline checks handle anything it cannot answer.
 
-   Deleted-upstream detection (below) is independent of the effort level and
-   always runs.
+Remote content checks use remote-tracking targets such as `origin/main`, so an unpublished merge into local `main`
+does not justify deleting a branch on the remote.
 
-   Every one of these probes is a separate `git` process, and they are
-   independent of one another, so git-wipe runs up to `--jobs` of them at a
-   time (defaulting to the CPU count). This is a wall-clock optimisation only:
-   each detection pass collects its verdicts before acting on any of them, so
-   the candidate list, the warnings and their order are identical at any job
-   count. `--jobs 1` restores strictly serial execution, and `--verbose`
-   forces it so the echoed commands stay in the order they ran.
+### Selection and safeguards
 
-   Only read-only inspection is parallelised. Fetching, pulling, deleting
-   branches and removing worktrees always run one at a time: concurrent
-   writers to the same repository corrupt its state.
-
-   Per-branch protected branches also serve as merge targets, so branches
-   merged into them are detected as candidates too.
-
-   In addition, branches whose **upstream tracking branch no longer exists**
-   are reported as a separate category. This is the footprint left by a merged
-   pull request whose remote branch was deleted, and it is often the only
-   remaining signal for branches squash-merged into a target that has since
-   advanced far enough for the content-based strategies above to lose the
-   trail. Because a deleted upstream does *not* prove the branch was merged
-   (someone may simply have deleted an unmerged remote branch), these entries
-   are never auto-selected by `--yes` unless you also pass `--delete-gone`
-   (in the interactive multiselect, see below for what is pre-checked). Detection requires up-to-date
-   remote-tracking refs, so it only runs after a successful `fetch --prune`,
-   or in `--dry-run` where a warning notes the results may be stale. `git wipe
-   status` never fetches: it reports `gone` from the refs as they are on disk,
-   with the same staleness warning.
-
-   All cleanup items are presented in a **single unified multiselect**:
-   merged branches (with their worktree path shown when applicable), branches
-   with a deleted upstream, and orphan worktrees (worktrees whose branch no
-   longer exists locally). Orphan worktrees default to unselected.
-   Without a forge, merged and deleted-upstream branches default to selected,
-   except those whose worktree has meaningful uncommitted changes (see
-   [lock-file exclusions](#dependency-lock-files-and-session-markers)). When the forge is
-   consulted and answers, it is the authority: only `pr-merged` and `pr-closed` branches
-   default to selected (locally and on remotes), and branches found by git
-   alone are listed unchecked. If the forge cannot be reached, the
-   no-forge rules apply.
-
-   Two cases are handled outside that multiselect. Worktrees that are dirty
-   (uncommitted or untracked changes) are collected into a **second
-   multiselect** for forced removal, defaulting to unselected;
-   anything left unselected there is skipped entirely, with neither the
-   worktree removed nor the branch deleted. `--force` drives this prompt and
-   nothing else: interactively it pre-selects every entry (each can still be
-   unchecked), and under `--yes` it force-removes them all without prompting.
-   `--yes` on its own — including via `--json` — skips them, so a
-   non-interactive run preserves authored changes while discarding ignored lock-file churn and session markers.
-   Separately, a selected branch whose
-   worktree is clean but whose commits are unreachable from any merge target
-   is force-deleted automatically, with an informational line rather than a
-   prompt. That check only runs when worktrunk is enabled; a dirty worktree
-   that also holds such commits is listed in the forced-removal prompt with a
-   `dirty + unmerged commits` hint.
-
-   For selected branches that have worktrees, the worktree is removed first,
-   then the branch is deleted with `git branch -D` after selection and the
-   applicable safeguards. Git-detected or forge-confirmed merges have merge
-   evidence; closed-unmerged requests and deleted-upstream candidates may
-   contain commits absent from every protected target.
-   Selected orphan worktrees are also removed in the same pass. When
-   [worktrunk](https://worktrunk.dev) is enabled (via `--worktrunk` flag,
-   `wipe.worktrunk` config, or auto-detection), removal is delegated to
-   `wt remove` so that pre/post-remove hooks are triggered. Otherwise falls
-   back to `git worktree remove`.
-
-   Locked worktrees (via `git worktree lock`) are automatically skipped with
-   an informational message -- this also prevents their branch from being
-   deleted, since git refuses to delete a branch checked out in any worktree.
-   The exception is a **stale** lock: when the lock reason embeds a pid (a
-   `pid` token, e.g. `pid=1234` or `pid: 1234`) and that process is confirmed
-   to no longer be running, git-wipe runs `git worktree unlock` and proceeds
-   as if the worktree had never been locked -- this recovers worktrees left
-   behind by a tool that locked one for the duration of a session and then
-   crashed, was killed, or never got to unlock it. When the pid is still
-   running, the skip message names it instead of the raw reason; when no pid
-   can be found in the reason, or its liveness cannot be determined, the
-   worktree is skipped as before. `--dry-run` never unlocks -- it reports the
-   intent instead, and the run continues as if it had.
-   Worktrees changed less than `--min-age` ago (or `wipe.minage`) are skipped
-   the same way. Age is measured from the time of the last real change: the
-   newest mtime among tracked and untracked-but-not-ignored files, or the
-   committer date of `HEAD`, whichever is more recent. Gitignored churn
-   (`target/`, `node_modules/`, build output) does not count, so a build or
-   an install cannot make an old worktree look fresh; and a worktree just
-   created from a stale default branch is not treated as old, since its
-   freshly checked-out files still count as recent. The guard is disabled by
-   default (`0s`).
-   Skipped with `--remote-only`. Worktree cleanup is skipped with
-   `--no-worktrees`.
-
-4. **Delete merged remote branches** -- for each configured remote, identifies
-   merged remote-tracking branches. The user selects which to delete, and they
-   are removed with `git push --delete --force-with-lease` for safety.
-
-   Remote detection runs the **same strategies at the same effort levels** as
-   step 3, so squash- and rebase-merged remote branches are reported too. The
-   one deliberate difference: the content-based strategies compare against the
-   **remote-tracking** counterparts of the protected branches (`origin/main`),
-   not their local ones. A branch merged into a local `main` you have not
-   pushed yet is still live on the remote and is not offered for deletion
-   there. Which branches are protected or ignored is still read from your local
-   configuration.
-   Skipped with `--local-only` or `wipe.noRemote=true`. Repeat `--remote <NAME>` to override the configured
-   deletion destinations and enable remote deletion for that invocation.
-
-`git wipe status` reuses the phase-3 detection alone, and skips phases 1, 2 and
-4 entirely — that is what makes it read-only.
-
-```mermaid
-flowchart TD
-    Start([git wipe]) --> LoadConfig[Load configuration]
-    LoadConfig --> FirstRun{First run?}
-    FirstRun -- Yes --> Setup[Interactive setup wizard]
-    Setup --> FetchCheck
-    FirstRun -- No --> FetchCheck
-
-    FetchCheck{--no-fetch?}
-    FetchCheck -- No --> Fetch[Fetch & prune remotes]
-    Fetch --> PullCheck
-    FetchCheck -- Yes --> PullCheck
-
-    PullCheck{--no-pull?}
-    PullCheck -- No --> Pull[Fast-forward target branches]
-    Pull --> PullCurrent[Current branch:\ngit pull --ff-only]
-    Pull --> PullWT[In worktree:\ngit pull --ff-only from that worktree]
-    Pull --> PullFetch[Not checked out:\ngit fetch remote ref:branch]
-    PullCurrent --> LocalCheck
-    PullWT --> LocalCheck
-    PullFetch --> LocalCheck
-    PullCheck -- Yes --> LocalCheck
-
-    LocalCheck{--remote-only?}
-    LocalCheck -- No --> FindLocal[Find merged local branches\n+ orphan worktrees]
-    FindLocal --> ForgeAsk["Forge lookup, first\nPR/MR merged or closed at the tip\n(--forge, networked)"]
-    FindLocal --> Merged["Standard detection\ngit branch --merged\n(effort 1+)"]
-    FindLocal --> Cherry["Rebase-aware detection\ngit cherry\n(effort 2+)"]
-    FindLocal --> TreeSHA["Tree SHA comparison\n(effort 2+)"]
-    FindLocal --> EmptyDiff["Empty-diff detection\ngit diff --quiet\n(effort 2+)"]
-    FindLocal --> PatchID["Patch-ID matching\ngit patch-id\n(effort 3)"]
-    FindLocal --> SimMerge["Simulated merge\ngit merge-tree --write-tree\n(effort 3)"]
-    FindLocal --> Squash["Squash-merge detection\ncombined patch-id\n(effort 3)"]
-    FindLocal --> GoneUpstream["Deleted-upstream detection\nrequires a fetch (or --dry-run)"]
-    FindLocal --> Orphans[Find orphan worktrees]
-    ForgeAsk --> SelectLocal
-    Merged --> SelectLocal[Unified multiselect:\nbranches + worktrees]
-    Cherry --> SelectLocal
-    TreeSHA --> SelectLocal
-    EmptyDiff --> SelectLocal
-    PatchID --> SelectLocal
-    SimMerge --> SelectLocal
-    Squash --> SelectLocal
-    GoneUpstream --> SelectLocal
-    Orphans --> SelectLocal
-    SelectLocal --> RemoveWT[Remove selected worktrees]
-    RemoveWT --> UseWT{Worktrunk\nenabled?}
-    UseWT -- Yes --> WTRemove[wt remove]
-    UseWT -- No --> GitWTRemove[git worktree remove]
-    WTRemove --> DeleteLocal[Delete local branches\ngit branch -D]
-    GitWTRemove --> DeleteLocal
-    DeleteLocal --> RemoteCheck
-    LocalCheck -- Yes --> RemoteCheck
-
-    RemoteCheck{Remote deletion disabled?}
-    RemoteCheck -- No --> FindRemote["For each remote:\nfind merged remote branches\n(same strategies, vs remote/target)"]
-    FindRemote --> SelectRemote[User selects branches]
-    SelectRemote --> DeleteRemote[Delete remote branches\ngit push --delete --force-with-lease]
-    DeleteRemote --> Done
-    RemoteCheck -- Yes --> Done
-
-    Done([Done])
-```
+- **Deleted upstreams:** reported separately from merges, at every effort level. A deleted upstream does not prove
+  a merge: unattended cleanup requires `--delete-gone`. Detection needs a successful fetch/prune;
+  `--dry-run` and `status` can report stale results with a warning.
+- **Default selections:** without forge answers, merged and deleted-upstream branches start checked, except dirty
+  worktrees. Orphan worktrees start unchecked. When the forge answers, only `pr-merged` and `pr-closed` branches
+  start checked; Git-only findings are unchecked. If the forge is unavailable, the no-forge defaults apply.
+- **Dirty worktrees:** require a separate forced-removal selection, unchecked by default.
+  `--force` preselects them interactively; `--yes --force` removes them without prompting.
+  `--yes` alone (including via `--json`) skips them and preserves their branches.
+  [Ignored lock-file and session-marker changes](#dependency-lock-files-and-session-markers) do not count as dirty.
+- **Busy or locked worktrees:** skipped along with their branches. `--force` bypasses Busy protection, not locks.
+  A lock containing a PID (e.g. `pid=1234`) is cleared only if that process is confirmed dead;
+  `--dry-run` reports the intended unlock without changing anything.
+- **Age and size guards:** `--min-age` and `--min-size` protect worktrees below those thresholds, even with `--force`.
+  Age uses the latest tracked/untracked file change or HEAD commit date, excluding gitignored build output.
+  Both guards are disabled by default.
+- **Removal:** selected branches are deleted after worktree removal and safeguards, even if their commits are absent
+  from protected targets (possible for closed requests or deleted upstreams).
+  When enabled, [worktrunk](https://worktrunk.dev) handles removal and its hooks; otherwise git-wipe uses Git directly.
 
 ## Development
 
