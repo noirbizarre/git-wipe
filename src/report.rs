@@ -49,6 +49,8 @@ pub enum Status {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ItemStatus {
+    /// A live process is using the worktree.
+    Busy,
     /// Fetched or fast-forwarded successfully.
     Updated,
     /// Branch deleted.
@@ -367,6 +369,8 @@ pub struct ConfigReport {
     pub no_remote: Option<bool>,
     /// `null` means dependency lock-file filtering is enabled by default.
     pub ignore_locks: Option<bool>,
+    /// null means process-cwd protection is enabled by default.
+    pub check_busy: Option<bool>,
     pub branch_protected: Vec<String>,
     pub branch_ignored: Vec<String>,
     /// `null` means "use the built-in default".
@@ -412,6 +416,8 @@ pub enum StatusKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StatusFlag {
+    /// A live process has its cwd in the worktree.
+    Busy,
     /// Detected as merged into a protected branch.
     Merged,
     /// The forge reports its pull/merge request as merged.
@@ -602,6 +608,7 @@ mod tests {
                 remotes: None,
                 no_remote: None,
                 ignore_locks: None,
+                check_busy: None,
                 branch_protected: Vec::new(),
                 branch_ignored: Vec::new(),
                 worktrunk: None,
@@ -626,6 +633,7 @@ mod tests {
             remotes: None,
             no_remote: None,
             ignore_locks: None,
+            check_busy: None,
             branch_protected: Vec::new(),
             branch_ignored: Vec::new(),
             worktrunk: Some(true),
