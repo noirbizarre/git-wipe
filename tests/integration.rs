@@ -2078,13 +2078,25 @@ fn branches_in(path: &std::path::Path) -> Vec<String> {
 fn gone_upstream_branch_is_reported_but_kept_by_default() {
     let (_dir, work_path) = init_repo_with_gone_upstream();
 
-    Command::cargo_bin("git-wipe")
+    let output = Command::cargo_bin("git-wipe")
         .unwrap()
-        .args(["-y", "--no-pull", "--local-only"])
+        .args(["-y", "--no-pull", "--local-only", "--json"])
         .current_dir(&work_path)
         .assert()
         .success()
-        .stderr(predicate::str::contains("with a deleted upstream"));
+        .get_output()
+        .stdout
+        .clone();
+    // Candidate reporting is structured; the redundant human heading is gone.
+    let report: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    let gone = report["local"]["branches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|branch| branch["branch"] == "feature/gone")
+        .expect("the deleted-upstream branch is reported");
+    assert_eq!(gone["reason"], "gone");
+    assert_eq!(gone["selected"], false);
 
     let branches = branches_in(&work_path);
     assert!(
@@ -2128,7 +2140,7 @@ fn gone_upstream_detection_requires_a_fetch() {
         .current_dir(&work_path)
         .assert()
         .success()
-        .stderr(predicate::str::contains("with a deleted upstream").not());
+        .stderr(predicate::str::contains("feature/gone").not());
 
     assert!(branches_in(&work_path).contains(&"feature/gone".to_string()));
 }
@@ -2157,7 +2169,6 @@ fn gone_upstream_detection_runs_in_dry_run_without_fetch() {
         .current_dir(&work_path)
         .assert()
         .success()
-        .stderr(predicate::str::contains("with a deleted upstream"))
         .stderr(predicate::str::contains(
             "(dry-run) Would delete local branch 'feature/gone'",
         ));

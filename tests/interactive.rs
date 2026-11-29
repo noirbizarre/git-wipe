@@ -33,6 +33,16 @@ impl Session {
     }
 
     fn start_with_size(dir: &TempDir, args: &[&str], rows: u16, cols: u16) -> Self {
+        Self::start_with_size_and_path(dir, args, rows, cols, None)
+    }
+
+    fn start_with_size_and_path(
+        dir: &TempDir,
+        args: &[&str],
+        rows: u16,
+        cols: u16,
+        extra_path: Option<&std::path::Path>,
+    ) -> Self {
         let pair = portable_pty::native_pty_system()
             .openpty(portable_pty::PtySize {
                 rows,
@@ -44,6 +54,12 @@ impl Session {
             portable_pty::CommandBuilder::new(assert_cmd::cargo::cargo_bin!("git-wipe"));
         command.cwd(dir.path());
         command.args(args);
+        if let Some(path) = extra_path {
+            let inherited = std::env::var_os("PATH").unwrap_or_default();
+            let paths =
+                std::iter::once(path.to_path_buf()).chain(std::env::split_paths(&inherited));
+            command.env("PATH", std::env::join_paths(paths).unwrap());
+        }
         command.env("TERM", "xterm-256color");
         for key in ["NO_COLOR", "FORCE_COLOR", "CLICOLOR", "CLICOLOR_FORCE"] {
             command.env_remove(key);
@@ -309,8 +325,12 @@ fn automatic_force_deletion_reports_the_branch_without_its_worktree_path() {
         &dir,
         &["worktree", "add", "linked-squashed", "feature/squashed"],
     );
-    // Dry-run exercises worktrunk's force-delete policy without invoking wt.
-    let mut session = Session::start(
+    // Discovery still invokes wt --version during dry-run; avoid a host dependency.
+    let bin = tempfile::tempdir().unwrap();
+    let wt = bin.path().join("wt");
+    std::fs::write(&wt, "#!/bin/sh\n[ \"$1\" = --version ]\n").unwrap();
+    std::fs::set_permissions(&wt, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let mut session = Session::start_with_size_and_path(
         &dir,
         &[
             "--yes",
@@ -321,6 +341,9 @@ fn automatic_force_deletion_reports_the_branch_without_its_worktree_path() {
             "--dry-run",
             "--no-color",
         ],
+        30,
+        140,
+        Some(bin.path()),
     );
     session.finish(true);
     let screen = session.screen();
