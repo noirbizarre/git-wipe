@@ -802,6 +802,87 @@ fn clearing_search_then_cancelling_does_not_delete_anything() {
 }
 
 #[test]
+fn setup_with_no_selected_remotes_persists_disabled_deletion_and_can_enable_it_again() {
+    let dir = init_repo();
+    configure(&dir);
+    git(
+        &dir,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/example/example.git",
+        ],
+    );
+    for enable in [false, false, true] {
+        let mut session = Session::start(&dir, &["config", "setup", "--no-color"]);
+        session.expect("Which branches should be protected from deletion?");
+        session.send(b"\r");
+        session.expect("Additional patterns to protect");
+        session.send(b"\r");
+        session.expect("Branch patterns to ignore entirely");
+        session.send(b"\r");
+        session.expect("on the remote repositories");
+        session.expect("Which remotes should merged branches be deleted from?");
+        let was_disabled =
+            git(&dir, &["config", "--get-regexp", "^wipe\\."]).contains("wipe.noremote true");
+        if enable == was_disabled {
+            // Space toggles the only remote; Enter accepts an empty selection too.
+            session.send(b" ");
+        }
+        session.send(b"\r");
+        if session.expect_one_of(&["Worktrunk detected:", "GitHub detected:"]) == 0 {
+            session.send(b"\r");
+            session.expect("GitHub detected:");
+        }
+        session.send(b"\r");
+        session.finish(true);
+        assert_eq!(
+            git(&dir, &["config", "--get", "wipe.noRemote"]),
+            if enable { "false\n" } else { "true\n" }
+        );
+        if enable {
+            assert_eq!(
+                git(&dir, &["config", "--get-all", "wipe.remote"]),
+                "origin\n"
+            );
+        }
+    }
+}
+
+#[test]
+fn setup_without_available_remotes_keeps_deletion_disabled_when_a_remote_is_added_later() {
+    let dir = init_repo();
+    let mut session = Session::start(&dir, &["config", "setup", "--no-color"]);
+    session.expect("Which branches should be protected from deletion?");
+    session.send(b"\r");
+    session.expect("Additional patterns to protect");
+    session.send(b"\r");
+    session.expect("Branch patterns to ignore entirely");
+    session.send(b"\r");
+    if session.expect_one_of(&["Worktrunk detected:", "Configuration saved"]) == 0 {
+        session.send(b"\r");
+    }
+    session.finish(true);
+    assert_eq!(git(&dir, &["config", "--get", "wipe.noRemote"]), "true\n");
+    git(&dir, &["remote", "add", "origin", "/unused/remote.git"]);
+    let mut session = Session::start(
+        &dir,
+        &[
+            "--dry-run",
+            "--yes",
+            "--no-fetch",
+            "--no-pull",
+            "--no-worktrunk",
+            "--no-color",
+        ],
+    );
+    session.finish(true);
+    assert!(!session.text().contains("Scanning origin"));
+    assert!(!session.text().contains("merged remote branch"));
+}
+
+#[test]
 fn setup_preserves_editable_defaults_and_accepts_empty_patterns() {
     for forge_default in ["false", "true"] {
         let dir = init_repo();

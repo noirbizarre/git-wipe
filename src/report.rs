@@ -294,7 +294,7 @@ pub struct Report {
     pub fetch: FetchPhase,
     pub pull: PullPhase,
     pub local: LocalPhase,
-    /// `--local-only` was used.
+    /// Remote deletion was disabled by `--local-only` or configuration.
     pub remotes_skipped: bool,
     pub remotes: Vec<RemoteReport>,
     pub warnings: Vec<String>,
@@ -361,8 +361,10 @@ pub struct ConfigReport {
     pub configured: bool,
     pub protected: Vec<String>,
     pub ignore: Vec<String>,
-    /// `null` means "all remotes".
+    /// `null` means "all remotes"; `no_remote` can disable deletion separately.
     pub remotes: Option<Vec<String>>,
+    /// `null` means remote deletion has not been explicitly disabled or enabled.
+    pub no_remote: Option<bool>,
     pub branch_protected: Vec<String>,
     pub branch_ignored: Vec<String>,
     /// `null` means "use the built-in default".
@@ -596,6 +598,7 @@ mod tests {
                 protected: Vec::new(),
                 ignore: Vec::new(),
                 remotes: None,
+                no_remote: None,
                 branch_protected: Vec::new(),
                 branch_ignored: Vec::new(),
                 worktrunk: None,
@@ -618,6 +621,7 @@ mod tests {
             protected: vec!["main".to_string()],
             ignore: Vec::new(),
             remotes: None,
+            no_remote: None,
             branch_protected: Vec::new(),
             branch_ignored: Vec::new(),
             worktrunk: Some(true),

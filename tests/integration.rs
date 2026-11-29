@@ -1220,6 +1220,268 @@ fn clean_dry_run_reports_stale_lock_intent_without_unlocking() {
 
 // ── Pull / fast-forward ─────────────────────────────────────────────
 
+/// Fail at the fixture operation rather than letting a broken setup pass cleanup assertions.
+fn remote_policy_git(path: &std::path::Path, args: &[&str]) -> String {
+    let output = StdCommand::new("git")
+        .args(args)
+        .current_dir(path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn remote_policy_has_branch(path: &std::path::Path, branch: &str) -> bool {
+    StdCommand::new("git")
+        .args([
+            "show-ref",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch}"),
+        ])
+        .current_dir(path)
+        .status()
+        .unwrap()
+        .success()
+}
+
+#[test]
+fn disabled_remote_deletion_keeps_remote_branches_and_still_fetches_and_cleans_locally() {
+    for dry_run in [true, false] {
+        let (_dir, work, bare) = init_repo_with_remote();
+        remote_policy_git(&work, &["branch", "feature/done"]);
+        remote_policy_git(&work, &["push", "origin", "feature/done"]);
+        remote_policy_git(&work, &["config", "wipe.noRemote", "true"]);
+        let mut command = Command::cargo_bin("git-wipe").unwrap();
+        command
+            .current_dir(&work)
+            .args(["--json", "--no-pull", "--no-worktrunk"]);
+        if dry_run {
+            command.arg("--dry-run");
+        }
+        let output = command.assert().success().get_output().stdout.clone();
+        let report: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(report["remotes_skipped"], true);
+        assert_eq!(report["remotes"], serde_json::json!([]));
+        assert_eq!(report["fetch"]["skipped"], false);
+        assert_eq!(report["fetch"]["remotes"][0]["name"], "origin");
+        assert!(remote_policy_has_branch(&bare, "feature/done"));
+        assert_eq!(remote_policy_has_branch(&work, "feature/done"), dry_run);
+    }
+}
+
+#[test]
+fn explicit_remote_overrides_replace_deletion_scope_without_changing_fetch_or_local_scope() {
+    for remote_only in [false, true] {
+        let (dir, work, origin) = init_repo_with_remote();
+        remote_policy_git(&work, &["branch", "feature/done"]);
+        remote_policy_git(&work, &["push", "origin", "feature/done"]);
+        let mut other_remotes = Vec::new();
+        for name in ["upstream", "other"] {
+            let bare = dir.path().join(format!("{name}.git"));
+            remote_policy_git(
+                &work,
+                &[
+                    "clone",
+                    "--bare",
+                    origin.to_str().unwrap(),
+                    bare.to_str().unwrap(),
+                ],
+            );
+            remote_policy_git(&work, &["remote", "add", name, bare.to_str().unwrap()]);
+            // Seed tracking refs once: the invocation's fetch must stay origin-only.
+            remote_policy_git(&work, &["fetch", name]);
+            other_remotes.push(bare);
+        }
+        remote_policy_git(&work, &["config", "wipe.remote", "origin"]);
+        remote_policy_git(&work, &["config", "wipe.noRemote", "true"]);
+        let worktree = dir.path().join("linked");
+        remote_policy_git(
+            &work,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "feature/worktree",
+                worktree.to_str().unwrap(),
+            ],
+        );
+        let mut command = Command::cargo_bin("git-wipe").unwrap();
+        command.current_dir(&work).args([
+            "--json",
+            "--no-pull",
+            "--no-worktrunk",
+            "--remote",
+            "upstream",
+            "--remote",
+            "other",
+            "--remote",
+            "upstream",
+        ]);
+        if remote_only {
+            command.arg("--remote-only");
+        }
+        let output = command.assert().success().get_output().stdout.clone();
+        let report: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(report["remotes_skipped"], false);
+        assert_eq!(report["remotes"].as_array().unwrap().len(), 2);
+        assert_eq!(report["remotes"][0]["remote"], "upstream");
+        assert_eq!(report["remotes"][1]["remote"], "other");
+        assert_eq!(report["fetch"]["remotes"].as_array().unwrap().len(), 1);
+        assert_eq!(report["fetch"]["remotes"][0]["name"], "origin");
+        assert!(remote_policy_has_branch(&origin, "feature/done"));
+        for bare in &other_remotes {
+            assert!(!remote_policy_has_branch(bare, "feature/done"));
+        }
+        assert_eq!(remote_policy_has_branch(&work, "feature/done"), remote_only);
+        assert_eq!(worktree.exists(), remote_only);
+    }
+}
+
+#[test]
+fn invalid_remote_deletion_overrides_fail_before_fetching_or_deleting_local_branches() {
+    let (_dir, work, bare) = init_repo_with_remote();
+    remote_policy_git(&work, &["branch", "feature/done"]);
+    remote_policy_git(&work, &["push", "origin", "feature/done"]);
+    remote_policy_git(&work, &["config", "wipe.noRemote", "true"]);
+    // A fetch would recreate this ref, exposing validation that ran too late.
+    remote_policy_git(
+        &work,
+        &["update-ref", "-d", "refs/remotes/origin/feature/done"],
+    );
+    for (args, expected) in [
+        (vec!["--remote-only"], "wipe.noRemote"),
+        (vec!["--remote", "missing"], "unknown remote 'missing'"),
+    ] {
+        for json in [false, true] {
+            let mut command = Command::cargo_bin("git-wipe").unwrap();
+            command
+                .current_dir(&work)
+                .args(["--yes", "--no-worktrunk"])
+                .args(&args);
+            if json {
+                command.arg("--json");
+                let output = command.assert().failure().get_output().stdout.clone();
+                let report: serde_json::Value = serde_json::from_slice(&output).unwrap();
+                assert_eq!(report["status"], "error");
+                assert!(String::from_utf8(output).unwrap().contains(expected));
+            } else {
+                command
+                    .assert()
+                    .failure()
+                    .stderr(predicate::str::contains(expected));
+            }
+            assert!(remote_policy_has_branch(&work, "feature/done"));
+            assert!(remote_policy_has_branch(&bare, "feature/done"));
+            assert!(
+                !remote_policy_git(&work, &["for-each-ref", "refs/remotes/origin"])
+                    .contains("feature/done")
+            );
+        }
+    }
+}
+
+#[test]
+fn global_no_remote_is_inherited_and_explicit_remote_configuration_enables_deletion_locally() {
+    for args in [
+        vec!["config", "add-remote", "origin"],
+        vec!["config", "set", "ReMoTe", "origin"],
+    ] {
+        let dir = init_repo();
+        let global = dir.path().join("global-config");
+        let contents = "[wipe]\nnoRemote = true\n";
+        std::fs::write(&global, contents).unwrap();
+        let run = |args: &[&str]| {
+            Command::cargo_bin("git-wipe")
+                .unwrap()
+                .current_dir(dir.path())
+                .env("GIT_CONFIG_GLOBAL", &global)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .args(args)
+                .assert()
+                .success()
+                .get_output()
+                .stdout
+                .clone()
+        };
+        let report: serde_json::Value =
+            serde_json::from_slice(&run(&["config", "list", "--json"])).unwrap();
+        assert_eq!(report["configured"], true);
+        assert_eq!(report["no_remote"], true);
+        assert_eq!(report["protected"], serde_json::json!([]));
+        let preview: serde_json::Value = serde_json::from_slice(&run(&[
+            "--json",
+            "--dry-run",
+            "--no-fetch",
+            "--no-pull",
+            "--no-worktrunk",
+        ]))
+        .unwrap();
+        assert_eq!(preview["remotes_skipped"], true);
+        run(&args);
+        assert_eq!(
+            remote_policy_git(dir.path(), &["config", "--local", "--get", "wipe.noRemote"]),
+            "false\n"
+        );
+        let report: serde_json::Value =
+            serde_json::from_slice(&run(&["config", "list", "--json"])).unwrap();
+        assert_eq!(report["no_remote"], false);
+        assert_eq!(std::fs::read_to_string(global).unwrap(), contents);
+    }
+}
+
+#[test]
+fn remote_help_explains_that_deletions_happen_on_remote_repositories() {
+    Command::cargo_bin("git-wipe")
+        .unwrap()
+        .arg("--help")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "Deletes branches on remote repositories",
+        ));
+}
+
+#[test]
+fn valueless_global_no_remote_disables_deletion_and_an_empty_local_value_overrides_it() {
+    let dir = init_repo();
+    let global = dir.path().join("global-config");
+    std::fs::write(&global, "[wipe]\nnoRemote\n").unwrap();
+    let run = |args: &[&str]| {
+        Command::cargo_bin("git-wipe")
+            .unwrap()
+            .current_dir(dir.path())
+            .env("GIT_CONFIG_GLOBAL", &global)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(args)
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone()
+    };
+    let report: serde_json::Value =
+        serde_json::from_slice(&run(&["config", "list", "--json"])).unwrap();
+    assert_eq!(report["no_remote"], true);
+    let preview: serde_json::Value = serde_json::from_slice(&run(&[
+        "--json",
+        "--dry-run",
+        "--no-fetch",
+        "--no-pull",
+        "--no-worktrunk",
+    ]))
+    .unwrap();
+    assert_eq!(preview["remotes_skipped"], true);
+    remote_policy_git(dir.path(), &["config", "--local", "wipe.noRemote", ""]);
+    let report: serde_json::Value =
+        serde_json::from_slice(&run(&["config", "list", "--json"])).unwrap();
+    assert_eq!(report["no_remote"], false);
+}
+
 /// Create a local bare "remote", clone it, push an initial commit, and
 /// configure git-wipe.  Returns (tempdir, work_path, bare_path).
 fn init_repo_with_remote() -> (TempDir, std::path::PathBuf, std::path::PathBuf) {

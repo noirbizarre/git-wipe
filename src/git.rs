@@ -1176,6 +1176,16 @@ impl Git {
         }
     }
 
+    /// Read a Git boolean without conflating a valueless true with an absent key.
+    pub fn config_get_bool(&self, key: &str) -> Result<Option<bool>> {
+        match self.run(&["config", "--type=bool", "--get", key]) {
+            // Git canonicalizes both valueless entries and explicit empty values.
+            Ok(value) => Ok(Some(value == "true")),
+            Err(e) if is_unset_key(&e) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
     /// Set a single-valued config key.
     ///
     /// Uses `--local` to ensure the value is written to the shared

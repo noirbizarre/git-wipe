@@ -61,6 +61,8 @@ pub struct CleanerOptions {
     pub no_pull: bool,
     pub local_only: bool,
     pub remote_only: bool,
+    /// Invocation-only deletion destinations; fetching keeps its configured scope.
+    pub remotes: Vec<String>,
     pub no_worktrees: bool,
     pub delete_gone: bool,
     pub use_worktrunk: bool,
@@ -174,6 +176,8 @@ fn dirty_branches(
 /// Returns a structured [`Report`] of everything that was detected and done;
 /// text mode discards it, `--json` serializes it to stdout.
 pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result<Report> {
+    // Reject invalid deletion overrides before any fetch, pull or local mutation.
+    let deletion_remotes = deletion_remotes(git, config, opts)?;
     let mut report = Report::new(opts.dry_run, opts.effort, opts.min_age, opts.jobs.max(1));
     report.forge = opts.forge;
 
@@ -1262,10 +1266,8 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
 
     // ── 4. Remote branches ───────────────────────────────────────────
 
-    report.remotes_skipped = opts.local_only;
-    if !opts.local_only {
-        let remotes = effective_remotes(git, config)?;
-
+    report.remotes_skipped = deletion_remotes.is_none();
+    if let Some(remotes) = deletion_remotes {
         for remote in &remotes {
             let merged = ui.spinner(&format!("Scanning {remote}…"), || {
                 find_merged_remote(git, &filter, remote, opts.effort, opts.jobs, forge)
@@ -1406,12 +1408,52 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
     Ok(report)
 }
 
-/// Determine which remotes to operate on.
+/// Determine fetch scope and the default deletion destinations.
 pub fn effective_remotes(git: &Git, config: &Config) -> Result<Vec<String>> {
     match &config.remotes {
         Some(configured) => Ok(configured.clone()),
         None => git.remotes(),
     }
+}
+
+/// Keep deletion permission independent of the fetches needed by local cleanup.
+fn deletion_remotes(
+    git: &Git,
+    config: &Config,
+    opts: &CleanerOptions,
+) -> Result<Option<Vec<String>>> {
+    anyhow::ensure!(
+        !opts.local_only || opts.remotes.is_empty(),
+        "--local-only conflicts with --remote; choose local cleanup or explicit remote deletion"
+    );
+    if opts.local_only {
+        return Ok(None);
+    }
+    if !opts.remotes.is_empty() {
+        let available = git.remotes()?;
+        let mut selected = Vec::new();
+        for remote in &opts.remotes {
+            anyhow::ensure!(
+                available.contains(remote),
+                "unknown remote '{remote}'; run `git remote` to list available remotes"
+            );
+            // Repeated names must not cause duplicate deletion attempts.
+            if !selected.contains(remote) {
+                selected.push(remote.clone());
+            }
+        }
+        return Ok(Some(selected));
+    }
+    if config.no_remote == Some(true) {
+        anyhow::ensure!(
+            !opts.remote_only,
+            "--remote-only cannot run because wipe.noRemote disables remote deletion. \
+             Pass --remote <NAME> to override it for this run, or run \
+             `git wipe config set noRemote false` to enable it locally."
+        );
+        return Ok(None);
+    }
+    effective_remotes(git, config).map(Some)
 }
 
 /// Why git-wipe must leave a worktree alone.
@@ -1640,6 +1682,7 @@ mod tests {
             protected: vec!["main".to_string()],
             ignore: Vec::new(),
             remotes: None,
+            no_remote: None,
             worktrunk: None,
             effort: None,
             min_age: None,
@@ -1659,6 +1702,7 @@ mod tests {
             no_pull: true,
             local_only: false,
             remote_only: false,
+            remotes: Vec::new(),
             no_worktrees: false,
             delete_gone: false,
             use_worktrunk: false,
@@ -1739,6 +1783,7 @@ mod tests {
             protected: vec!["main".to_string()],
             ignore: Vec::new(),
             remotes: Some(vec!["broken".to_string()]),
+            no_remote: None,
             worktrunk: None,
             effort: None,
             min_age: None,
@@ -1756,6 +1801,7 @@ mod tests {
             no_pull: true,
             local_only: true, // skip the remote-deletion phase
             remote_only: false,
+            remotes: Vec::new(),
             no_worktrees: true,
             delete_gone: false,
             use_worktrunk: false,
@@ -2076,6 +2122,7 @@ mod tests {
         let (_dir, git) = crate::test_helpers::init_repo()?;
 
         let config_with = Config {
+            no_remote: None,
             protected: vec!["main".to_string()],
             ignore: Vec::new(),
             remotes: Some(vec!["origin".to_string(), "upstream".to_string()]),
@@ -2094,6 +2141,7 @@ mod tests {
             protected: vec!["main".to_string()],
             ignore: Vec::new(),
             remotes: None,
+            no_remote: None,
             worktrunk: None,
             effort: None,
             min_age: None,
@@ -3482,6 +3530,7 @@ mod tests {
             protected: vec!["main".to_string(), "develop".to_string()],
             ignore: Vec::new(),
             remotes: None,
+            no_remote: None,
             worktrunk: None,
             effort: None,
             min_age: None,
