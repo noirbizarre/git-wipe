@@ -4,27 +4,11 @@
 //! error classification stay consistent. Output methods are best-effort and
 //! swallow I/O errors; prompts propagate them, since they need an answer.
 
-use choisir::{Confirm, MultiSelect, SearchMode, theme::MinimalTheme};
+use choisir::{
+    Confirm, DescriptionPosition, Input, MultiSelect, PromptLayout, SearchMode, theme::MinimalTheme,
+};
 use console::{Style, Term};
-use dialoguer::{Input, theme::Theme};
 use indicatif::{MultiProgress, ProgressBar, ProgressFinish, ProgressStyle};
-use std::{collections::HashMap, fmt};
-
-/// Choisir sanitizes labels and puts descriptions on a separate row, so the
-/// theme owns our inline metadata without adding it to the searchable label.
-struct SelectionTheme {
-    base: MinimalTheme,
-    selected_name: Style,
-    path_style: Style,
-    status_style: Style,
-    details: HashMap<String, SelectionDetails>,
-}
-
-struct SelectionDetails {
-    path: String,
-    hint: String,
-    path_only: bool,
-}
 
 /// Search branch names independently of display-only worktree paths.
 fn searchable_label<'a>(value: &'a str, label: &'a str) -> (&'a str, &'a str) {
@@ -32,112 +16,6 @@ fn searchable_label<'a>(value: &'a str, label: &'a str) -> (&'a str, &'a str) {
     match label.strip_prefix(branch) {
         Some(path) if path.starts_with(" (") => (branch, path),
         _ => (label, ""),
-    }
-}
-
-impl SelectionTheme {
-    fn new(values: &[String], labels: &[String], hints: &[String]) -> Self {
-        let details = values
-            .iter()
-            .enumerate()
-            .map(|(i, value)| {
-                let (label, path) = searchable_label(value, labels.get(i).unwrap_or(value));
-                let label = clean_prompt_text(label);
-                let path_only = value.starts_with("orphan-wt:")
-                    || label.starts_with('/')
-                    || label.starts_with("~/");
-                let hint = hints
-                    .get(i)
-                    .map(|hint| clean_prompt_text(hint))
-                    .unwrap_or_default();
-                (
-                    label,
-                    SelectionDetails {
-                        path: clean_prompt_text(path),
-                        hint,
-                        path_only,
-                    },
-                )
-            })
-            .collect();
-        Self {
-            base: MinimalTheme {
-                // The wrapper colors label parts; selection must not recolor paths or status.
-                selected_label_style: Style::new(),
-                unselected_label_style: Style::new(),
-                ..Default::default()
-            },
-            selected_name: Style::new().for_stderr().green(),
-            path_style: Style::new().for_stderr().dim(),
-            status_style: Style::new().for_stderr().dim().cyan(),
-            details,
-        }
-    }
-
-    fn label(&self, text: &str, checked: bool) -> String {
-        let plain = console::strip_ansi_codes(text);
-        let details = self.details.get(plain.as_ref());
-        // Preserve chooser-provided highlights on searchable text only.
-        let (name, path) = match details {
-            Some(details) if details.path_only => ("", text),
-            Some(details) => (text, details.path.as_str()),
-            None => (text, ""),
-        };
-        let name = if checked {
-            self.selected_name.apply_to(name).to_string()
-        } else {
-            name.to_owned()
-        };
-        let mut label = format!("{name}{}", self.path_style.apply_to(path));
-        if let Some(details) = details.filter(|details| !details.hint.is_empty()) {
-            label.push_str(&format!(" {}", self.status_style.apply_to(&details.hint)));
-        }
-        label
-    }
-}
-
-fn clean_prompt_text(text: &str) -> String {
-    // Metadata bypasses choisir's description renderer; retain its control sanitization.
-    console::strip_ansi_codes(text)
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect()
-}
-
-impl Theme for SelectionTheme {
-    fn format_multi_select_prompt(&self, f: &mut dyn fmt::Write, prompt: &str) -> fmt::Result {
-        self.base.format_multi_select_prompt(f, prompt)
-    }
-
-    fn format_multi_select_prompt_selection(
-        &self,
-        f: &mut dyn fmt::Write,
-        prompt: &str,
-        selections: &[&str],
-    ) -> fmt::Result {
-        // Trait hooks do not forward automatically; accepted labels need the same partial styling.
-        let labels: Vec<_> = selections
-            .iter()
-            .map(|text| self.label(text, true))
-            .collect();
-        let refs: Vec<_> = labels.iter().map(String::as_str).collect();
-        self.base
-            .format_multi_select_prompt_selection(f, prompt, &refs)
-    }
-
-    fn format_error(&self, f: &mut dyn fmt::Write, error: &str) -> fmt::Result {
-        self.base.format_error(f, error)
-    }
-
-    fn format_multi_select_prompt_item(
-        &self,
-        f: &mut dyn fmt::Write,
-        text: &str,
-        checked: bool,
-        active: bool,
-    ) -> fmt::Result {
-        self.base
-            .format_multi_select_prompt_item(f, &self.label(text, checked), checked, active)
     }
 }
 
@@ -256,7 +134,8 @@ impl Ui {
         Self {
             term: Term::stderr(),
             stdout: Term::stdout(),
-            heading_style: Style::new().for_stderr().white().bold(),
+            // Progress titles share prompt styling on both light and dark terminals.
+            heading_style: MinimalTheme::new().prompt_style,
             muted_style: Style::new().dim(),
             bold_style: Style::new().bold(),
             quiet: false,
@@ -482,7 +361,7 @@ impl Ui {
             return self.prompt_unavailable();
         }
         prompt_answer(
-            Confirm::with_theme(&MinimalTheme::default())
+            Confirm::new()
                 .with_prompt(prompt)
                 .default(default)
                 .interact_on_opt(&self.term)?,
@@ -492,13 +371,14 @@ impl Ui {
     /// Present a multi-select list. Returns the selected values.
     ///
     /// `values` are the returned items; `labels` are what the user sees;
-    /// `hints` are optional dimmed secondary text rendered inline with each item
+    /// `hints` join worktree paths in native dim descriptions inline with each item
     /// (pass an empty slice to omit hints).
     /// Ctrl+A or Home inverts the whole selection, including filtered-out items.
     ///
     /// `filterable` enables case-insensitive substring typeahead over branch names
     /// (or paths for orphan worktrees)
     /// (arrow keys, Space and Enter still work while filtering; Esc clears it).
+    /// PageUp/PageDown jump through these lists without changing checked items.
     /// Pass `true` for lists that can grow long (branches, worktrees);
     /// `false` keeps the plain list for short, fixed-size ones (remotes).
     pub fn multi_select(
@@ -517,14 +397,17 @@ impl Ui {
         if values.is_empty() {
             return Ok(Vec::new());
         }
-        let theme = SelectionTheme::new(values, labels, hints);
         let selected: Vec<usize> = (0..values.len())
             .filter(|&i| defaults.get(i).copied().unwrap_or(false))
             .collect();
         let mut ms = MultiSelect::new()
-            .with_theme(&theme)
             .with_prompt(prompt)
+            .layout(PromptLayout {
+                description_position: DescriptionPosition::Inline,
+                ..Default::default()
+            })
             .min(0)
+            .page_navigation(filterable)
             .search(if filterable {
                 SearchMode::Typeahead
             } else {
@@ -532,23 +415,36 @@ impl Ui {
             });
         for (i, val) in values.iter().enumerate() {
             let label = labels.get(i).unwrap_or(val);
-            let (search_label, _) = searchable_label(val, label);
-            ms = ms.item(val.clone(), search_label);
+            let (search_label, path) = searchable_label(val, label);
+            // Descriptions stay outside search and accepted summaries; choisir sanitizes them.
+            let description = [path.trim(), hints.get(i).map(String::as_str).unwrap_or("")]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            ms = if description.is_empty() {
+                ms.item(val.clone(), search_label)
+            } else {
+                ms.item_with_description(val.clone(), search_label, description)
+            };
         }
         prompt_answer(ms.defaults(&selected).interact_on_opt(&self.term)?)
     }
 
-    /// Ask for a text input.
-    pub fn input(&self, prompt: &str, default: &str) -> anyhow::Result<String> {
+    /// Ask for editable text with separately styled help.
+    pub fn input(&self, prompt: &str, help: &str, initial: &str) -> anyhow::Result<String> {
         if self.quiet {
             return self.prompt_unavailable();
         }
-        Ok(Input::<String>::with_theme(&MinimalTheme::default())
-            .with_prompt(prompt)
-            // Initial text remains editable; a fallback default would prevent clearing it.
-            .with_initial_text(default)
-            .allow_empty(true)
-            .interact_text_on(&self.term)?)
+        prompt_answer(
+            Input::<String>::new()
+                .with_prompt(prompt)
+                .with_help(help)
+                // A ghost default would prevent clearing optional pattern lists.
+                .with_initial_text(initial)
+                .allow_empty(true)
+                .interact_on_opt(&self.term)?,
+        )
     }
 
     /// Run `op` while showing a spinner labelled `title` on stderr.
@@ -749,7 +645,7 @@ mod tests {
     fn quiet_prompts_fail() {
         let ui = Ui::quiet();
         assert!(ui.confirm("ok?", true).is_err());
-        assert!(ui.input("name", "default").is_err());
+        assert!(ui.input("name", "help", "default").is_err());
         assert!(
             ui.multi_select("pick", &["a".to_string()], &[], &[], &[], true)
                 .is_err()
@@ -777,19 +673,10 @@ mod tests {
     }
 
     #[test]
-    fn inline_status_is_sanitized_without_becoming_part_of_the_label() {
-        let theme = SelectionTheme::new(
-            &["branch:topic".into()],
-            &["topic (/tmp/topic)".into()],
-            &["pr-merged + worktree\n\x1b[31mextra".into()],
-        );
-        let mut rendered = String::new();
-        theme
-            .format_multi_select_prompt_item(&mut rendered, "topic", true, false)
-            .unwrap();
+    fn branch_paths_are_metadata_instead_of_searchable_text() {
         assert_eq!(
-            console::strip_ansi_codes(&rendered),
-            "  ✔ topic (/tmp/topic) pr-merged + worktree extra"
+            searchable_label("branch:topic", "topic (/tmp/topic)"),
+            ("topic", " (/tmp/topic)")
         );
     }
 
@@ -799,47 +686,6 @@ mod tests {
             searchable_label("orphan-wt:/tmp/topic", "/tmp/topic"),
             ("/tmp/topic", "")
         );
-    }
-
-    #[test]
-    fn focus_and_selection_leave_path_and_status_styles_unchanged() {
-        let mut theme = SelectionTheme::new(
-            &["branch:topic".into()],
-            &["topic (/tmp/topic)".into()],
-            &["pr-merged + worktree".into()],
-        );
-        // Force individual styles instead of mutating console's process-wide color policy.
-        theme.base.focus_style = theme.base.focus_style.force_styling(true);
-        theme.base.checked_style = theme.base.checked_style.force_styling(true);
-        theme.selected_name = theme.selected_name.force_styling(true);
-        theme.path_style = theme.path_style.force_styling(true);
-        theme.status_style = theme.status_style.force_styling(true);
-        let metadata = format!(
-            "{} {}",
-            theme.path_style.apply_to(" (/tmp/topic)"),
-            theme.status_style.apply_to("pr-merged + worktree")
-        );
-        for checked in [false, true] {
-            for active in [false, true] {
-                let mut row = String::new();
-                theme
-                    .format_multi_select_prompt_item(&mut row, "topic", checked, active)
-                    .unwrap();
-                assert!(row.ends_with(&metadata), "{row:?}");
-                assert_eq!(row.contains("\x1b[32mtopic\x1b[0m"), checked, "{row:?}");
-                assert_eq!(row.contains("\x1b[32m✔\x1b[0m"), checked, "{row:?}");
-                assert_eq!(row.contains("\x1b[33m>\x1b[0m"), active, "{row:?}");
-                if !checked {
-                    assert!(row.contains("⬚ topic"), "{row:?}");
-                }
-            }
-        }
-        let mut summary = String::new();
-        theme
-            .format_multi_select_prompt_selection(&mut summary, "Branches", &["topic"])
-            .unwrap();
-        assert!(summary.contains("\x1b[32mtopic\x1b[0m"), "{summary:?}");
-        assert!(summary.ends_with(&metadata), "{summary:?}");
     }
 
     #[test]

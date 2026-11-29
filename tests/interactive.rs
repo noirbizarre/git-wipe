@@ -19,6 +19,8 @@ struct Session {
     output: Receiver<Vec<u8>>,
     transcript: Vec<u8>,
     consumed: usize,
+    rows: u16,
+    cols: u16,
 }
 
 impl Session {
@@ -27,10 +29,14 @@ impl Session {
     }
 
     fn start_with_rows(dir: &TempDir, args: &[&str], rows: u16) -> Self {
+        Self::start_with_size(dir, args, rows, 140)
+    }
+
+    fn start_with_size(dir: &TempDir, args: &[&str], rows: u16, cols: u16) -> Self {
         let pair = portable_pty::native_pty_system()
             .openpty(portable_pty::PtySize {
                 rows,
-                cols: 140,
+                cols,
                 ..Default::default()
             })
             .unwrap();
@@ -65,6 +71,8 @@ impl Session {
             output,
             transcript: Vec::new(),
             consumed: 0,
+            rows,
+            cols,
         }
     }
 
@@ -72,19 +80,44 @@ impl Session {
         String::from_utf8_lossy(&self.transcript).into_owned()
     }
 
-    fn screen(&self) -> String {
-        let mut terminal = vt100::Parser::new(30.try_into().unwrap(), 140.try_into().unwrap(), 0);
+    fn terminal(&self) -> vt100::Parser {
+        let mut terminal = vt100::Parser::new(
+            self.rows.try_into().unwrap(),
+            self.cols.try_into().unwrap(),
+            0,
+        );
         terminal.process(&self.transcript);
+        terminal
+    }
+
+    fn screen(&self) -> String {
         // Indicatif pads full-width rows, which contents() joins as soft wraps.
         // Physical rows match what the user sees on screen.
-        terminal
+        self.terminal()
             .screen()
-            .rows(0, 140)
+            .rows(0, self.cols)
             .map(|row| row.trim_end().to_owned())
             .collect::<Vec<_>>()
             .join("\n")
             .trim_end()
             .to_owned()
+    }
+
+    fn expect_screen(&mut self, description: &str, ready: impl Fn(&vt100::Screen) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            if ready(self.terminal().screen()) {
+                return;
+            }
+            // A raw substring can arrive before the rest of the frame or split across styles.
+            let chunk = self
+                .output
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap_or_else(|error| {
+                    panic!("waiting for {description}: {error}\n{}", self.screen())
+                });
+            self.transcript.extend(chunk);
+        }
     }
 
     fn expect(&mut self, text: &str) {
@@ -222,6 +255,163 @@ fn accepting_defaults_deletes_values_rather_than_display_labels() {
     assert_eq!(git_branches(&dir), ["main"]);
     assert!(!dir.path().join("linked-alpha").exists());
     assert!(!session.text().contains("\x1b[36m"));
+    let screen = session.screen();
+    let summary = screen
+        .lines()
+        .find(|line| line.starts_with("Select branches to delete ·"))
+        .expect("the accepted prompt remains visible");
+    assert!(summary.contains("alpha, beta"), "{summary}");
+    assert!(!summary.contains("linked-alpha"), "{summary}");
+    assert!(!summary.contains("branch + worktree"), "{summary}");
+}
+
+#[test]
+fn paging_filtered_branches_preserves_hidden_checks_and_result_order() {
+    fn focused_branch(screen: &vt100::Screen) -> Option<String> {
+        screen
+            .rows(0, 140)
+            .find(|row| row.trim_start().starts_with('>'))
+            .and_then(|row| row.split_whitespace().nth(2).map(str::to_owned))
+    }
+
+    let dir = init_repo();
+    configure(&dir);
+    let branches: Vec<_> = (0..20).map(|i| format!("branch-{i:02}")).collect();
+    for branch in &branches {
+        git(&dir, &["branch", branch]);
+    }
+    let mut session = Session::start_with_rows(
+        &dir,
+        &[
+            "--local-only",
+            "--no-fetch",
+            "--no-pull",
+            "--no-worktrunk",
+            "--no-color",
+        ],
+        10,
+    );
+    session.expect("Esc");
+    session.send(b"\x01 ");
+    session.expect("Esc");
+    session.send(b"\x1b[6~");
+    session.expect_screen("a page jump beyond the next branch", |screen| {
+        focused_branch(screen).is_some_and(|name| name.as_str() > "branch-01")
+    });
+    let paged = focused_branch(session.terminal().screen()).unwrap();
+    assert_ne!(paged, "branch-19");
+    session.send(b" ");
+    session.send(b"branch-19");
+    session.expect_screen("the filtered last branch", |screen| {
+        focused_branch(screen).as_deref() == Some("branch-19")
+    });
+    session.send(b" \x1b");
+    session.expect_screen("the unfiltered list", |screen| {
+        screen.rows(0, 140).any(|row| row.contains("branch-18"))
+    });
+    session.send(b"\x1b[5~");
+    session.expect_screen("a page jump back", |screen| {
+        focused_branch(screen).is_some_and(|name| name.as_str() < "branch-18")
+    });
+    session.send(b"\r");
+    session.finish(true);
+    let deleted = ["branch-00", paged.as_str(), "branch-19"];
+    let remaining: Vec<_> = branches
+        .iter()
+        .map(String::as_str)
+        .filter(|name| !deleted.contains(name))
+        .chain(["main"])
+        .collect();
+    assert_eq!(git_branches(&dir), remaining);
+    assert!(
+        session.text().contains(&deleted.join(", ")),
+        "{}",
+        session.text()
+    );
+}
+
+#[test]
+fn fetch_and_pull_headings_remain_bold_and_neutral() {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct UploadPackGate(TempDir);
+    impl Drop for UploadPackGate {
+        fn drop(&mut self) {
+            // Release either phase on assertion failure so a Git grandchild cannot hang.
+            for phase in ["fetch", "pull"] {
+                let _ = std::fs::write(self.0.path().join(phase), "");
+            }
+        }
+    }
+
+    fn assert_heading(session: &Session, heading: &str) {
+        let terminal = session.terminal();
+        let (row, text) = terminal
+            .screen()
+            .rows(0, session.cols)
+            .enumerate()
+            .find(|(_, text)| text.contains(heading))
+            .unwrap_or_else(|| panic!("missing {heading}: {}", session.screen()));
+        let start = text[..text.find(heading).unwrap()].chars().count();
+        // Only title cells are neutral; activity and outcome markers retain semantic colors.
+        for col in start..start + heading.chars().count() {
+            let cell = terminal.screen().cell(row as u16, col as u16).unwrap();
+            assert!(cell.bold(), "{heading}: column {col}");
+            assert_eq!(cell.fgcolor(), vt100::Color::Default, "{heading}");
+        }
+    }
+
+    let dir = candidates();
+    git(
+        &dir,
+        &["remote", "add", "origin", dir.path().to_str().unwrap()],
+    );
+    git(&dir, &["fetch", "origin"]);
+    git(&dir, &["branch", "--set-upstream-to=origin/main", "main"]);
+    let gate = UploadPackGate(tempfile::tempdir().unwrap());
+    let script = gate.0.path().join("upload-pack");
+    std::fs::write(
+        &script,
+        r#"#!/bin/sh
+set -eu
+gate=$(dirname "$0")
+phase=fetch
+if [ -f "$gate/entered" ]; then phase=pull; fi
+touch "$gate/entered"
+attempts=0
+while [ ! -f "$gate/$phase" ]; do
+    attempts=$((attempts + 1))
+    if [ "$attempts" -gt 1500 ]; then exit 1; fi
+    sleep 0.01
+done
+exec git-upload-pack "$@"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    git(
+        &dir,
+        &[
+            "config",
+            "remote.origin.uploadpack",
+            script.to_str().unwrap(),
+        ],
+    );
+    let mut session = Session::start(&dir, &["--local-only", "--no-worktrunk"]);
+    for (phase, heading) in [
+        ("fetch", "Fetching and pruning 1 remote(s):"),
+        ("pull", "Pulling 1 target branch(es):"),
+    ] {
+        session.expect_screen(heading, |screen| screen.contents().contains(heading));
+        assert_heading(&session, heading);
+        std::fs::write(gate.0.path().join(phase), "").unwrap();
+    }
+    session.expect("Select branches to delete");
+    session.expect("Esc");
+    assert_heading(&session, "Fetched and pruned 1 remote(s):");
+    assert_heading(&session, "Pulled 1 target branch(es):");
+    session.send(b"\x03");
+    session.finish(false);
 }
 
 #[test]
@@ -298,6 +488,29 @@ fn a_failed_remote_stays_visible_alongside_successful_results_and_diagnostics() 
 
 #[test]
 fn branch_paths_are_dimmed_and_status_stays_on_the_same_row() {
+    fn assert_neutral_metadata(session: &Session) {
+        let mut terminal = vt100::Parser::new(30.try_into().unwrap(), 140.try_into().unwrap(), 0);
+        terminal.process(&session.transcript);
+        let (row, text) = terminal
+            .screen()
+            .rows(0, 140)
+            .enumerate()
+            .find(|(_, text)| text.contains("alpha - ("))
+            .expect("the branch and its inline metadata share a row");
+        let start = text.find(" - (").unwrap();
+        // Terminal columns count characters here, not the checkbox's UTF-8 bytes.
+        let start = text[..start].chars().count();
+        assert!(text.contains("linked-alpha) branch + worktree"), "{text}");
+        for column in start..text.chars().count() {
+            let cell = terminal.screen().cell(row as u16, column as u16).unwrap();
+            assert!(cell.dim(), "{text}: column {column} is not dim");
+            assert_eq!(cell.fgcolor(), vt100::Color::Default, "{text}");
+        }
+        let heading = terminal.screen().cell(0, 0).unwrap();
+        assert!(heading.bold());
+        assert_eq!(heading.fgcolor(), vt100::Color::Default);
+    }
+
     let dir = candidates();
     let mut session = Session::start(
         &dir,
@@ -313,20 +526,13 @@ fn branch_paths_are_dimmed_and_status_stays_on_the_same_row() {
         "{transcript:?}"
     );
     assert!(
-        plain.lines().any(
-            |line| line.contains("alpha (") && line.contains("linked-alpha) branch + worktree")
-        ),
+        plain
+            .lines()
+            .any(|line| line.contains("alpha - (")
+                && line.contains("linked-alpha) branch + worktree")),
         "{transcript:?}"
     );
-    assert!(transcript.contains("\x1b[2m ("), "{transcript:?}");
-    let status_prefix = transcript
-        .split("linked-alpha)")
-        .nth(1)
-        .unwrap()
-        .split("branch + worktree")
-        .next()
-        .unwrap();
-    assert!(status_prefix.contains("\x1b[36m"), "{transcript:?}");
+    assert_neutral_metadata(&session);
     assert!(transcript.contains("\x1b[33m>\x1b[0m"), "{transcript:?}");
     assert!(transcript.contains("\x1b[32m✔\x1b[0m"), "{transcript:?}");
     assert!(
@@ -337,18 +543,12 @@ fn branch_paths_are_dimmed_and_status_stays_on_the_same_row() {
     session.send(b" ");
     session.expect("⬚ alpha");
     session.expect("Esc");
-    let updated = session.text();
-    let row = updated
-        .lines()
-        .rev()
-        .find(|line| line.contains("⬚ alpha"))
-        .unwrap();
-    assert!(row.contains("\x1b[2m ("), "{row:?}");
-    assert!(row.contains("\x1b[36m"), "{row:?}");
-    assert!(!row.contains("\x1b[32m"), "{row:?}");
+    assert_neutral_metadata(&session);
     // Search highlights still belong to the branch, with metadata styled separately.
     session.send(b"alpha");
     session.expect("\x1b[33malpha");
+    session.expect("Esc");
+    assert_neutral_metadata(&session);
     session.send(b"\x03");
     session.finish(false);
     assert_eq!(git_branches(&dir), ["alpha", "beta", "main"]);
@@ -497,7 +697,8 @@ fn setup_preserves_editable_defaults_and_accepts_empty_patterns() {
         // Accept the editable initial value unchanged.
         session.send(b"\r");
         // Wait for the editable initial value, not just the prompt that precedes it.
-        session.expect("entirely (comma-separated, e.g. wip/*) › wip/*");
+        session.expect("Comma-separated, e.g. wip/*");
+        session.expect("› wip/*");
         session.send(b"\x7f\x7f\x7f\x7f\x7f\r");
         session.expect("Which remotes should merged branches be deleted from?");
         session.send(b"\r");
@@ -555,6 +756,64 @@ fn setup_confirmation_buttons_support_arrow_navigation() {
     session.send(b"\x1b[D\r");
     session.finish(true);
     assert_eq!(git(&dir, &["config", "--get", "wipe.forge"]), "true\n");
+}
+
+#[test]
+fn narrow_confirmations_keep_both_buttons_on_one_row() {
+    for color in [true, false] {
+        let dir = init_repo();
+        configure(&dir);
+        git(&dir, &["config", "wipe.forge", "false"]);
+        git(
+            &dir,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/example/example.git",
+            ],
+        );
+        let mut args = vec!["config", "setup"];
+        if !color {
+            args.push("--no-color");
+        }
+        let mut session = Session::start_with_size(&dir, &args, 30, 60);
+        session.expect("Which branches should be protected from deletion?");
+        session.send(b"\r");
+        session.expect("Additional patterns to protect");
+        session.send(b"\r");
+        session.expect("Branch patterns to ignore entirely");
+        session.send(b"\r");
+        session.expect("Which remotes should merged branches be deleted from?");
+        session.send(b"\r");
+        // Worktrunk is optional on developer machines; accept its default if detected.
+        if session.expect_one_of(&["Worktrunk detected:", "GitHub detected:"]) == 0 {
+            session.send(b"\r");
+            session.expect("GitHub detected:");
+        }
+        session.expect_screen("the wrapped confirmation pair", |screen| {
+            screen
+                .rows(0, 60)
+                .any(|row| row.contains("Yes") && row.contains("No"))
+        });
+        let terminal = session.terminal();
+        let rows: Vec<_> = terminal.screen().rows(0, 60).collect();
+        let question = rows
+            .iter()
+            .position(|row| row.contains("GitHub detected:"))
+            .unwrap();
+        let buttons = rows
+            .iter()
+            .position(|row| row.contains("Yes") && row.contains("No"))
+            .unwrap();
+        assert_eq!(buttons, question + 1, "{}", session.screen());
+        session.send(b"\x1b[D\r");
+        session.finish(true);
+        assert_eq!(git(&dir, &["config", "--get", "wipe.forge"]), "true\n");
+        if !color {
+            assert!(!session.text().contains("\x1b[32m"));
+        }
+    }
 }
 
 #[test]
@@ -645,26 +904,23 @@ fn terminal_verbose_and_json_modes_do_not_animate_fetch_or_pull() {
 
 #[test]
 fn cancelling_text_input_does_not_save_partial_setup() {
-    let dir = init_repo();
-    let mut session = Session::start(&dir, &["config", "setup", "--no-color"]);
-    session.expect("Which branches should be protected from deletion?");
-    session.send(b"\r");
-    session.expect("Additional patterns to protect");
-    session.send(b"\x03");
-    let status = session.finish(false);
-    // Dialoguer prints before entering raw mode: an immediate Ctrl+C can be
-    // SIGINT, while a key read surfaces Interrupted through the cancellation path.
-    assert!(
-        status.signal().is_some() || session.text().contains("Cancelled."),
-        "{}",
-        session.text()
-    );
-    let output = std::process::Command::new("git")
-        .current_dir(dir.path())
-        .args(["config", "--get-regexp", "^wipe\\."])
-        .output()
-        .unwrap();
-    assert!(output.stdout.is_empty());
+    for cancel in [b"\x1b", b"\x03"] {
+        let dir = init_repo();
+        let mut session = Session::start(&dir, &["config", "setup", "--no-color"]);
+        session.expect("Which branches should be protected from deletion?");
+        session.send(b"\r");
+        session.expect("Additional patterns to protect");
+        session.expect("Comma-separated, e.g. release/*");
+        session.send(cancel);
+        session.finish(false);
+        assert!(session.text().contains("Cancelled."), "{}", session.text());
+        let output = std::process::Command::new("git")
+            .current_dir(dir.path())
+            .args(["config", "--get-regexp", "^wipe\\."])
+            .output()
+            .unwrap();
+        assert!(output.stdout.is_empty());
+    }
 }
 
 #[test]
