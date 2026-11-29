@@ -74,7 +74,7 @@ pub fn validate_value(key: &str, value: &str) -> Result<()> {
                 );
             }
         }
-        "worktrunk" | "noremote" | "ignorelocks" => {
+        "worktrunk" | "noremote" | "ignorelocks" | "checkbusy" => {
             parse_bool(value)?;
         }
         "effort" => {
@@ -94,7 +94,7 @@ pub fn validate_value(key: &str, value: &str) -> Result<()> {
         }
         _ => anyhow::bail!(
             "unknown key '{key}', expected one of: protected, ignore, remote, worktrunk, \
-             noRemote, ignorelocks, effort, minage, minsize, jobs, forge, forgeRepo"
+             noRemote, ignorelocks, checkbusy, effort, minage, minsize, jobs, forge, forgeRepo"
         ),
     }
     Ok(())
@@ -116,6 +116,8 @@ pub struct Config {
     pub no_remote: Option<bool>,
     /// `None` enables the built-in dependency lock-file exclusions.
     pub ignore_locks: Option<bool>,
+    /// None enables process-cwd protection by default.
+    pub check_busy: Option<bool>,
     /// Whether to use worktrunk (wt) for worktree removal.
     /// `None` means auto-detect from worktrunk config presence.
     pub worktrunk: Option<bool>,
@@ -153,6 +155,7 @@ impl Default for Config {
             remotes: None,
             no_remote: None,
             ignore_locks: None,
+            check_busy: None,
             worktrunk: None,
             effort: None,
             min_age: None,
@@ -190,6 +193,10 @@ impl Config {
         let ignore_locks = git
             .config_get_bool(&format!("{SECTION}.ignorelocks"))
             .with_context(|| format!("invalid {SECTION}.ignorelocks in git config"))?;
+
+        let check_busy = git
+            .config_get_bool(&format!("{SECTION}.checkbusy"))
+            .with_context(|| format!("invalid {SECTION}.checkbusy in git config"))?;
 
         let worktrunk = git
             .config_get(&format!("{SECTION}.worktrunk"))?
@@ -236,6 +243,7 @@ impl Config {
             remotes,
             no_remote,
             ignore_locks,
+            check_busy,
             worktrunk,
             effort,
             min_age,
@@ -248,6 +256,13 @@ impl Config {
 
     /// Persist configuration to the `[wipe]` git config section.
     pub fn save(&self, git: &Git) -> Result<()> {
+        match self.check_busy {
+            Some(value) => git.config_set(
+                &format!("{SECTION}.checkbusy"),
+                if value { "true" } else { "false" },
+            )?,
+            None => git.config_unset_all(&format!("{SECTION}.checkbusy"))?,
+        }
         git.config_unset_all(&format!("{SECTION}.forgeRepo"))?;
         if let Some(repositories) = &self.forge_repos {
             for repository in repositories {
@@ -493,6 +508,7 @@ impl Config {
             no_remote,
             worktrunk,
             ignore_locks: existing.as_ref().and_then(|c| c.ignore_locks),
+            check_busy: existing.as_ref().and_then(|c| c.check_busy),
             effort: existing.as_ref().and_then(|c| c.effort),
             min_age: existing.as_ref().and_then(|c| c.min_age),
             min_size: existing.as_ref().and_then(|c| c.min_size),
@@ -676,6 +692,20 @@ pub fn load_or_setup(git: &Git, ui: &Ui) -> Result<Config> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn check_busy_roundtrips_absence_and_explicit_false() -> anyhow::Result<()> {
+        let (_dir, git) = crate::test_helpers::init_repo()?;
+        for value in [None, Some(false), Some(true), None] {
+            let config = super::Config {
+                check_busy: value,
+                ..super::Config::default()
+            };
+            config.save(&git)?;
+            assert_eq!(super::Config::try_load(&git)?.unwrap().check_busy, value);
+        }
+        assert!(super::validate_value("checkbusy", "invalid").is_err());
+        Ok(())
+    }
     use super::*;
 
     #[test]
@@ -796,6 +826,7 @@ mod tests {
             no_remote: None,
             worktrunk: None,
             ignore_locks: None,
+            check_busy: None,
             effort: None,
             min_age: None,
             min_size: None,
@@ -823,6 +854,7 @@ mod tests {
             no_remote: None,
             worktrunk: None,
             ignore_locks: None,
+            check_busy: None,
             effort: None,
             min_age: None,
             min_size: None,
@@ -873,6 +905,7 @@ mod tests {
             no_remote: None,
             worktrunk: None,
             ignore_locks: None,
+            check_busy: None,
             effort: None,
             min_age: None,
             min_size: None,
@@ -898,6 +931,7 @@ mod tests {
             no_remote: None,
             worktrunk: None,
             ignore_locks: None,
+            check_busy: None,
             effort: None,
             min_age: None,
             min_size: None,
@@ -923,6 +957,7 @@ mod tests {
             no_remote: None,
             worktrunk: None,
             ignore_locks: None,
+            check_busy: None,
             effort: None,
             min_age: None,
             min_size: None,
@@ -939,6 +974,7 @@ mod tests {
             no_remote: None,
             worktrunk: None,
             ignore_locks: None,
+            check_busy: None,
             effort: None,
             min_age: None,
             min_size: None,
@@ -964,6 +1000,7 @@ mod tests {
             no_remote: None,
             worktrunk: Some(true),
             ignore_locks: None,
+            check_busy: None,
             effort: None,
             min_age: None,
             min_size: None,
@@ -980,6 +1017,7 @@ mod tests {
             no_remote: None,
             worktrunk: Some(false),
             ignore_locks: None,
+            check_busy: None,
             effort: None,
             min_age: None,
             min_size: None,
@@ -1125,6 +1163,7 @@ mod tests {
             no_remote: None,
             worktrunk: Some(true),
             ignore_locks: None,
+            check_busy: None,
             effort: None,
             min_age: None,
             min_size: None,
@@ -1145,6 +1184,7 @@ mod tests {
             no_remote: None,
             worktrunk: Some(false),
             ignore_locks: None,
+            check_busy: None,
             effort: None,
             min_age: None,
             min_size: None,
@@ -1165,6 +1205,7 @@ mod tests {
             no_remote: None,
             worktrunk: None,
             ignore_locks: None,
+            check_busy: None,
             effort: None,
             min_age: None,
             min_size: None,
@@ -1190,6 +1231,7 @@ mod tests {
             no_remote: None,
             worktrunk: None,
             ignore_locks: None,
+            check_busy: None,
             effort: None,
             min_age: None,
             min_size: None,

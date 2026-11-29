@@ -30,7 +30,7 @@ pub struct Cli {
     #[arg(short = 'y', long)]
     pub yes: bool,
 
-    /// Force-remove worktrees with uncommitted changes
+    /// Force-remove dirty or busy worktrees
     ///
     /// Without this flag the forced-removal prompt defaults to nothing
     /// selected, and with --yes (or --json) dirty worktrees are skipped
@@ -166,6 +166,17 @@ pub struct Cli {
     #[arg(long, overrides_with = "worktrunk")]
     pub no_worktrunk: bool,
 
+    /// Protect worktrees used by live processes (default: enabled)
+    ///
+    /// Also adds the informational busy status. Overrides wipe.checkbusy.
+    /// Only explicit --force bypasses this protection during cleanup.
+    #[arg(long, global = true, overrides_with = "no_check_busy")]
+    pub check_busy: bool,
+
+    /// Skip process-table scanning (overrides wipe.checkbusy)
+    #[arg(long, global = true, overrides_with = "check_busy")]
+    pub no_check_busy: bool,
+
     /// Ask the forge which requests were merged or closed, before trying git (networked)
     ///
     /// Squash and rebase merges rewrite history, so git can only guess at them.
@@ -239,6 +250,23 @@ pub struct Cli {
 }
 
 impl Cli {
+    /// Clap propagates global values across subcommands after applying overrides,
+    /// which can resurrect the earlier flag when the pair straddles a subcommand.
+    pub fn resolve_busy_flag_order(&mut self, args: &[std::ffi::OsString]) {
+        if self.check_busy
+            && self.no_check_busy
+            && let Some(last) = args
+                .iter()
+                .skip(1)
+                .take_while(|arg| *arg != "--")
+                .filter(|arg| *arg == "--check-busy" || *arg == "--no-check-busy")
+                .last()
+        {
+            self.check_busy = last == "--check-busy";
+            self.no_check_busy = !self.check_busy;
+        }
+    }
+
     /// Whether prompts should be skipped.
     ///
     /// JSON output implies `--yes`: prompts would corrupt the document and

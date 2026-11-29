@@ -172,8 +172,11 @@ git wipe --yes
 # Also delete branches whose upstream branch was deleted
 git wipe -y --delete-gone
 
-# Also force-remove selected dirty worktrees with uncommitted changes
+# Also force-remove selected dirty or busy worktrees
 git wipe -y --force
+
+# Opt out of live-process protection for this run
+git wipe -y --no-check-busy
 
 # Machine-readable output (implies --yes)
 git wipe --json
@@ -189,6 +192,20 @@ here, where they would drift, the complete reference is generated from the same
 definition as the binary: run `git wipe -h` for the summary, or `man git-wipe`
 for the full manual — see
 [Man pages and completions](#man-pages-and-completions) above.
+
+Busy-worktree protection is **enabled by default**. A live process whose current working directory
+is in a worktree (including a subdirectory) keeps that worktree and its branch from being removed,
+even with `--yes` or `--json`. The skip message identifies its PID and command name.
+Explicit `--force` bypasses Busy, but other guards such as locks and age/size limits still apply.
+
+`--check-busy` / `--no-check-busy` override `wipe.checkbusy`; when both flags occur, the last wins.
+Disabling the check skips process-table scanning entirely, for cleanup and `status` alike.
+Otherwise one snapshot is shared across all worktrees. Linux uses `/proc`; macOS/BSD use `lsof`
+and bulk process metadata. If detection is unavailable, cleanup proceeds without the Busy guard.
+Windows currently has no process-cwd detection, so the Busy guard does not fire there.
+Interactive shells and git-wipe's own process ancestry are excluded so parked terminals do not pin
+finished checkouts. Detection is best-effort: open files alone do not count, and processes starting
+after the snapshot may be missed.
 
 ### Status
 
@@ -236,6 +253,7 @@ Statuses combine, and are rendered most-actionable first:
 | --- | --- |
 | `orphan` | The worktree has no live branch: its branch ref is gone, or it is detached |
 | `locked` | The worktree is locked (`git worktree lock`) |
+| `busy` | A live process has its cwd in this worktree; informational, never hides the row |
 | `merged` | Detected as merged into a protected branch, using the same strategies as a wipe run |
 | `pr-merged` | Merged according to the forge (only with `--forge`); shown in place of `merged` |
 | `pr-closed` | Closed without merging according to the forge (only with `--forge`); eligible for the same cleanup as `pr-merged` |
@@ -330,7 +348,7 @@ For example, a closed request can appear as
 `{"branch":"feature/abandoned","reason":"pr-closed","selected":true,"status":"dry_run"}`
 in `local.branches`, with `"feature/abandoned"` in `local.pr_closed`.
 
-Item statuses are `updated`, `deleted`, `removed`, `skipped`, `locked`,
+Item statuses are `updated`, `deleted`, `removed`, `skipped`, `locked`, `busy`,
 `too_young`, `too_small`, `failed` or `dry_run`. A fatal error still yields a
 document (with `status: "error"`) and a non-zero exit code. Worktree entries
 also carry `size_kb` (kibibytes), present only when sizing was requested.
@@ -385,6 +403,9 @@ git wipe config list
 # Set a configuration value directly (the value is validated, and unknown
 # keys are refused)
 git wipe config set worktrunk false
+
+# Disable process-table scanning (set true to enable it again)
+git wipe config set checkbusy false
 
 # Add a protected branch pattern
 git wipe config add-protected 'release/*'
@@ -457,6 +478,7 @@ to the repository-local `.git/config`:
 | `forgeRepo` | multi-value | Remote names or repository URLs to query for merged or closed requests. Omit to infer from protected branches' tracking remotes; repeat `--forge-repo` to override the list |
 | `worktrunk` | bool (`true`/`false`, `yes`/`no`, `on`/`off`, `1`/`0`) | Enable/disable [worktrunk](https://worktrunk.dev) for worktree removal. When omitted, auto-detects (see below) |
 | `ignorelocks` | bool | Ignore dependency lock-file changes when classifying dirtiness. Defaults to `true`; `--no-ignore-locks` disables it for cleanup and `status` |
+| `checkbusy` | bool | Protect worktrees used by live processes and show `busy` in `status`. Defaults to `true`; `--check-busy` / `--no-check-busy` override it |
 | `effort` | `1`-`3` | How thorough merge detection should be. Defaults to `2`; `--effort` overrides it |
 | `minage` | duration | Minimum age a worktree must have before it may be removed, e.g. `30s`, `2h`, `7d`. Defaults to `0s` (no guard); `--min-age` overrides it |
 | `minsize` | size | Minimum on-disk size a worktree must have before it may be removed, e.g. `512B`, `100K`, `100M`, `2G`. Defaults to `0B` (no guard); `--min-size` overrides it |

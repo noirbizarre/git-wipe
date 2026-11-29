@@ -22,6 +22,7 @@ mod forge;
 mod git;
 mod parallel;
 mod pid;
+mod process;
 mod report;
 mod size;
 mod status;
@@ -112,8 +113,10 @@ fn parse_cli() -> Cli {
     if no_color {
         command = command.color(clap::ColorChoice::Never);
     }
-    let matches = command.get_matches_from(args);
-    Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit())
+    let matches = command.get_matches_from(&args);
+    let mut cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
+    cli.resolve_busy_flag_order(&args);
+    cli
 }
 
 /// Render a user-cancelled run, as text or as a JSON document.
@@ -317,6 +320,15 @@ fn handle_config_command(
                     ui.field(
                         "ignore locks",
                         match cfg.ignore_locks {
+                            Some(true) => "enabled",
+                            Some(false) => "disabled",
+                            None => "(default: enabled)",
+                        },
+                    );
+
+                    ui.field(
+                        "check busy",
+                        match cfg.check_busy {
                             Some(true) => "enabled",
                             Some(false) => "disabled",
                             None => "(default: enabled)",
@@ -578,6 +590,7 @@ fn list_config_json(git: &git::Git, no_color: bool) -> Result<()> {
         remotes: cfg.as_ref().and_then(|c| c.remotes.clone()),
         no_remote: cfg.as_ref().and_then(|c| c.no_remote),
         ignore_locks: cfg.as_ref().and_then(|c| c.ignore_locks),
+        check_busy: cfg.as_ref().and_then(|c| c.check_busy),
         branch_protected: git.branch_protected_list()?,
         branch_ignored: git.branch_ignored_list()?,
         effort: cfg.as_ref().and_then(|c| c.effort),
@@ -602,6 +615,7 @@ fn handle_status(git: &git::Git, ui: &ui::Ui, cli: &Cli, merged_only: bool) -> R
     let filter = branches::Filter::load(git, &cfg)?;
 
     let opts = status::StatusOptions {
+        no_check_busy: !resolve_check_busy(cli, &cfg),
         no_ignore_locks: !resolve_ignore_locks(cli, &cfg),
         effort: resolve_effort(cli, &cfg)?,
         jobs: resolve_jobs(cli, &cfg),
@@ -662,6 +676,7 @@ fn handle_clean(git: &git::Git, ui: &ui::Ui, cli: &Cli) -> Result<()> {
     let jobs = resolve_jobs(cli, &cfg);
 
     let opts = cleaner::CleanerOptions {
+        no_check_busy: !resolve_check_busy(cli, &cfg),
         no_ignore_locks: !resolve_ignore_locks(cli, &cfg),
         yes: cli.effective_yes(),
         force: cli.force,
@@ -706,6 +721,17 @@ fn resolve_effort(cli: &Cli, cfg: &config::Config) -> Result<branches::Effort> {
 /// Keep inventory and cleanup on the same CLI > configuration > default policy.
 fn resolve_ignore_locks(cli: &Cli, cfg: &config::Config) -> bool {
     !cli.no_ignore_locks && cfg.ignore_locks.unwrap_or(true)
+}
+
+/// Both commands use CLI > configuration > enabled, including explicit false.
+fn resolve_check_busy(cli: &Cli, cfg: &config::Config) -> bool {
+    if cli.check_busy {
+        true
+    } else if cli.no_check_busy {
+        false
+    } else {
+        cfg.check_busy.unwrap_or(true)
+    }
 }
 
 /// Resolve whether the forge is consulted for merge detection.
@@ -807,6 +833,38 @@ mod tests {
     use super::*;
     use crate::git::{GitCommandError, GitErrorKind};
     use clap::Parser;
+
+    #[test]
+    fn check_busy_uses_cli_then_configuration_then_enabled_default() {
+        for value in [None, Some(false), Some(true)] {
+            let cfg = config::Config {
+                check_busy: value,
+                ..config::Config::default()
+            };
+            for (args, expected) in [
+                (vec!["git-wipe"], value.unwrap_or(true)),
+                (vec!["git-wipe", "--check-busy"], true),
+                (vec!["git-wipe", "--no-check-busy"], false),
+                (
+                    vec!["git-wipe", "--check-busy", "status", "--no-check-busy"],
+                    false,
+                ),
+                (
+                    vec!["git-wipe", "--no-check-busy", "status", "--check-busy"],
+                    true,
+                ),
+            ] {
+                let mut cli = Cli::parse_from(&args);
+                cli.resolve_busy_flag_order(
+                    &args
+                        .iter()
+                        .map(std::ffi::OsString::from)
+                        .collect::<Vec<_>>(),
+                );
+                assert_eq!(resolve_check_busy(&cli, &cfg), expected, "{args:?}");
+            }
+        }
+    }
 
     fn git_err(kind: GitErrorKind, stderr: &str) -> anyhow::Error {
         anyhow::Error::new(GitCommandError {
@@ -1080,6 +1138,7 @@ mod tests {
         let cfg = config::Config::try_load(&git)?.expect("just saved");
         let filter = branches::Filter::load(&git, &cfg)?;
         let opts = status::StatusOptions {
+            no_check_busy: !resolve_check_busy(&cli, &cfg),
             no_ignore_locks: !resolve_ignore_locks(&cli, &cfg),
             effort: resolve_effort(&cli, &cfg)?,
             jobs: resolve_jobs(&cli, &cfg),
@@ -1133,6 +1192,7 @@ mod tests {
         let cfg = config::Config::try_load(&git)?.expect("just saved");
         let filter = branches::Filter::load(&git, &cfg)?;
         let opts = status::StatusOptions {
+            no_check_busy: !resolve_check_busy(&cli, &cfg),
             no_ignore_locks: !resolve_ignore_locks(&cli, &cfg),
             effort: resolve_effort(&cli, &cfg)?,
             jobs: resolve_jobs(&cli, &cfg),

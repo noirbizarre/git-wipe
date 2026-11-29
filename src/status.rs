@@ -51,6 +51,7 @@ pub enum RowKind {
 /// this, so the two can never disagree.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Flags {
+    pub busy: bool,
     pub merged: bool,
     /// Merged, as reported by the forge. Implies `merged`, and is rendered in
     /// its place.
@@ -87,6 +88,7 @@ pub struct Row {
 /// Inputs resolved by `main` before the scan starts.
 #[derive(Debug, Clone, Copy)]
 pub struct StatusOptions {
+    pub no_check_busy: bool,
     pub no_ignore_locks: bool,
     pub effort: Effort,
     pub jobs: usize,
@@ -121,6 +123,7 @@ pub fn scan(
     forge: Option<&dyn ForgeSource>,
 ) -> Result<Scan> {
     let mut warnings = Vec::new();
+    let processes = crate::process::Snapshot::collect(!opts.no_check_busy);
 
     // `rev-parse --abbrev-ref HEAD` yields the literal "HEAD" when detached,
     // which is not a branch name.
@@ -221,6 +224,7 @@ pub fn scan(
             None => true, // detached HEAD
         };
         let mut flags = Flags {
+            busy: processes.busy(&wt.path).is_some(),
             locked: wt.is_locked,
             orphan,
             ..Flags::default()
@@ -373,6 +377,7 @@ pub fn status_tokens(flags: Flags) -> Vec<&'static str> {
     for (set, token) in [
         (flags.orphan, "orphan"),
         (flags.locked, "locked"),
+        (flags.busy, "busy"),
         (
             flags.merged && !flags.pr_merged && !flags.pr_closed,
             "merged",
@@ -400,7 +405,7 @@ fn style_token(token: &str) -> String {
         "dirty" => styled.red(),
         "unmerged" => styled.cyan(),
         "clean" => styled.dim(),
-        "locked" => styled.magenta(),
+        "locked" | "busy" => styled.magenta(),
         "orphan" => styled.red().bold(),
         _ => styled,
     }
@@ -542,6 +547,7 @@ pub fn to_report(rows: &[Row], warnings: Vec<String>) -> StatusReport {
                 .map(|token| match token {
                     "orphan" => StatusFlag::Orphan,
                     "locked" => StatusFlag::Locked,
+                    "busy" => StatusFlag::Busy,
                     "merged" => StatusFlag::Merged,
                     "pr-merged" => StatusFlag::PrMerged,
                     "pr-closed" => StatusFlag::PrClosed,
@@ -568,6 +574,7 @@ mod tests {
 
     fn opts() -> StatusOptions {
         StatusOptions {
+            no_check_busy: false,
             no_ignore_locks: false,
             effort: Effort::default(),
             jobs: 1,
@@ -599,6 +606,24 @@ mod tests {
     }
 
     // ── Status tokens ────────────────────────────────────────────────
+
+    #[test]
+    fn busy_follows_locked_in_text_and_json_without_changing_schema_version() {
+        let flags = Flags {
+            locked: true,
+            busy: true,
+            clean: true,
+            ..Flags::default()
+        };
+        assert_eq!(status_tokens(flags), ["locked", "busy", "clean"]);
+        let report = to_report(&[row("feature/busy", None, flags)], Vec::new());
+        let value = serde_json::to_value(report).unwrap();
+        assert_eq!(value["version"], 1);
+        assert_eq!(
+            value["entries"][0]["status"],
+            serde_json::json!(["locked", "busy", "clean"])
+        );
+    }
 
     #[test]
     fn status_tokens_orders_flags_consistently() {

@@ -52,9 +52,10 @@ fn warn(ui: &Ui, report: &mut Report, message: &str) {
 /// Options controlling cleaner behaviour, derived from CLI flags.
 #[derive(Debug, Clone, Default)]
 pub struct CleanerOptions {
+    /// Negative polarity preserves default-on protection in direct callers.
+    pub no_check_busy: bool,
     pub yes: bool,
-    /// Force-remove dirty worktrees (those with uncommitted changes). It drives
-    /// the forced-removal prompt and nothing else.
+    /// Force-remove dirty worktrees and explicitly bypass busy protection.
     pub force: bool,
     /// Negative polarity keeps derived defaults consistent with default-on filtering.
     pub no_ignore_locks: bool,
@@ -141,10 +142,15 @@ fn local_prompt(has_branches: bool, has_orphans: bool) -> &'static str {
 /// Probes run concurrently but are reduced in candidate order. A worktree
 /// whose status cannot be read counts as clean and yields a warning, returned
 /// alongside so the caller can surface it outside any spinner.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shared guard inputs keep preliminary dirtiness probing consistent with removal"
+)]
 fn dirty_branches(
     git: &Git,
     candidates: &[String],
     wt_map: &HashMap<String, Worktree>,
+    busy: &HashMap<PathBuf, crate::process::Process>,
     young: &HashSet<PathBuf>,
     small: &HashSet<PathBuf>,
     jobs: usize,
@@ -153,7 +159,7 @@ fn dirty_branches(
     let to_probe: Vec<(&String, &Worktree)> = candidates
         .iter()
         .filter_map(|branch| wt_map.get(branch).map(|wt| (branch, wt)))
-        .filter(|(_, wt)| worktree_guard(wt, young, small).is_none())
+        .filter(|(_, wt)| worktree_guard(wt, young, small, busy).is_none())
         .collect();
     let probes = parallel::map(&to_probe, jobs, |_, (_, wt)| {
         git.worktree_dirty(&wt.path, ignore_locks)
@@ -492,6 +498,21 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
 
         // Build a map of branch → worktree for branches that have one.
         let mut worktrees = git.worktree_list()?;
+        // Explicit user force alone bypasses Busy; backend force is unrelated.
+        let processes =
+            crate::process::Snapshot::collect(!opts.no_check_busy && !opts.no_worktrees);
+        let busy: HashMap<_, _> = if opts.force {
+            HashMap::new()
+        } else {
+            worktrees
+                .iter()
+                .filter_map(|wt| {
+                    processes
+                        .busy(&wt.path)
+                        .map(|process| (wt.path.clone(), process.clone()))
+                })
+                .collect()
+        };
 
         // Inspect only cleanup candidates, without unlocking: selection and
         // every other guard must authorize a mutation before it happens.
@@ -546,6 +567,7 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                 .iter()
                 .filter_map(|branch| wt_map.get(branch))
                 .chain(orphans.iter())
+                .filter(|wt| !busy.contains_key(&wt.path))
                 .collect();
             parallel::map(&to_age, opts.jobs, |_, wt| {
                 is_too_young(git, wt, opts.min_age)
@@ -568,6 +590,7 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                 .iter()
                 .filter_map(|branch| wt_map.get(branch))
                 .chain(orphans.iter())
+                .filter(|wt| !busy.contains_key(&wt.path))
                 .collect();
             parallel::map(&to_size, opts.jobs, |_, wt| worktree_size(wt))
                 .into_iter()
@@ -590,13 +613,13 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
 
         let (orphan_guarded, orphan_actionable): (Vec<_>, Vec<_>) = orphans
             .into_iter()
-            .partition(|wt| worktree_guard(wt, &young, &small).is_some());
+            .partition(|wt| worktree_guard(wt, &young, &small, &busy).is_some());
 
         // Report guarded worktrees (both branch-associated and orphan).
         if !opts.no_worktrees {
             for branch in &candidates {
                 if let Some(wt) = wt_map.get(branch)
-                    && let Some(guard) = worktree_guard(wt, &young, &small)
+                    && let Some(guard) = worktree_guard(wt, &young, &small, &busy)
                 {
                     ui.muted(&guard.skip_message(wt, opts.min_age, opts.min_size));
                     report.local.worktrees.push(WorktreeEntry {
@@ -610,7 +633,8 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                 }
             }
             for wt in &orphan_guarded {
-                let guard = worktree_guard(wt, &young, &small).expect("partitioned as guarded");
+                let guard =
+                    worktree_guard(wt, &young, &small, &busy).expect("partitioned as guarded");
                 ui.muted(&guard.skip_message(wt, opts.min_age, opts.min_size));
                 report.local.worktrees.push(WorktreeEntry {
                     path: path_string(&wt.path),
@@ -655,6 +679,7 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                     git,
                     &candidates,
                     &wt_map,
+                    &busy,
                     &young,
                     &small,
                     opts.jobs,
@@ -681,7 +706,7 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                 let is_pr = pr_label.is_some();
                 let has_actionable_wt = wt_map
                     .get(branch)
-                    .is_some_and(|wt| worktree_guard(wt, &young, &small).is_none());
+                    .is_some_and(|wt| worktree_guard(wt, &young, &small, &busy).is_none());
                 if !opts.no_worktrees && has_actionable_wt {
                     let wt = &wt_map[branch];
                     labels.push(format!("{branch} ({})", tilde_path(&wt.path)));
@@ -794,7 +819,7 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                 .iter()
                 .filter(|branch| selected.contains(&format!("branch:{branch}")))
                 .filter_map(|branch| wt_map.get(branch).map(|wt| (branch, wt)))
-                .filter(|(_, wt)| worktree_guard(wt, &young, &small).is_none())
+                .filter(|(_, wt)| worktree_guard(wt, &young, &small, &busy).is_none())
                 .collect();
 
             // Workers report, they never print: the messages are emitted below
@@ -957,7 +982,7 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                         continue; // already warned above
                     }
                     if let Some(wt) = wt_map.get(branch) {
-                        if worktree_guard(wt, &young, &small).is_some() {
+                        if worktree_guard(wt, &young, &small, &busy).is_some() {
                             continue; // already reported above
                         }
                         let (force, force_delete) =
@@ -1197,7 +1222,7 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                 // `Skipped`, like the worktree already reported above.
                 if wt_map
                     .get(branch)
-                    .is_some_and(|wt| worktree_guard(wt, &young, &small).is_some())
+                    .is_some_and(|wt| worktree_guard(wt, &young, &small, &busy).is_some())
                 {
                     continue;
                 }
@@ -1482,7 +1507,9 @@ fn deletion_remotes(
 /// enum exists so those four sites share one decision instead of each
 /// re-deriving it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WorktreeGuard {
+enum WorktreeGuard<'a> {
+    /// A process still uses this checkout; PID/comm make the skip actionable.
+    Busy(&'a crate::process::Process),
     /// `git worktree lock` was used on it.
     Locked,
     /// It last changed less than `--min-age` ago.
@@ -1491,10 +1518,11 @@ enum WorktreeGuard {
     TooSmall,
 }
 
-impl WorktreeGuard {
+impl WorktreeGuard<'_> {
     /// How the guarded worktree appears in the JSON report.
     fn status(self) -> ItemStatus {
         match self {
+            Self::Busy(_) => ItemStatus::Busy,
             Self::Locked => ItemStatus::Locked,
             Self::TooYoung => ItemStatus::TooYoung,
             Self::TooSmall => ItemStatus::TooSmall,
@@ -1504,6 +1532,12 @@ impl WorktreeGuard {
     /// The informational line shown to the user.
     fn skip_message(self, wt: &Worktree, min_age: MinAge, min_size: Size) -> String {
         match self {
+            Self::Busy(process) => format!(
+                "  Skipping busy worktree '{}': pid {} ({}) is still running. Stop it, or use --force to remove anyway.",
+                tilde_path(&wt.path),
+                process.pid,
+                process.comm
+            ),
             Self::Locked => format_locked_skip_message(wt),
             Self::TooYoung => format_too_young_skip_message(wt, min_age),
             Self::TooSmall => format_too_small_skip_message(wt, min_size),
@@ -1514,13 +1548,16 @@ impl WorktreeGuard {
 /// Whether `wt` is guarded, and why. `young` holds the paths of the worktrees
 /// already found to be below the `--min-age` threshold; `small` holds those
 /// below `--min-size`.
-fn worktree_guard(
+fn worktree_guard<'a>(
     wt: &Worktree,
     young: &HashSet<PathBuf>,
     small: &HashSet<PathBuf>,
-) -> Option<WorktreeGuard> {
+    busy: &'a HashMap<PathBuf, crate::process::Process>,
+) -> Option<WorktreeGuard<'a>> {
     if wt.is_locked {
         Some(WorktreeGuard::Locked)
+    } else if let Some(process) = busy.get(&wt.path) {
+        Some(WorktreeGuard::Busy(process))
     } else if young.contains(&wt.path) {
         Some(WorktreeGuard::TooYoung)
     } else if small.contains(&wt.path) {
@@ -1726,6 +1763,7 @@ mod tests {
             remotes: None,
             no_remote: None,
             ignore_locks: None,
+            check_busy: None,
             worktrunk: None,
             effort: None,
             min_age: None,
@@ -1741,6 +1779,7 @@ mod tests {
             yes: true,
             force: false,
             no_ignore_locks: false,
+            no_check_busy: false,
             dry_run: false,
             no_fetch: true,
             no_pull: true,
@@ -1851,6 +1890,7 @@ mod tests {
             remotes: Some(vec!["broken".to_string()]),
             no_remote: None,
             ignore_locks: None,
+            check_busy: None,
             worktrunk: None,
             effort: None,
             min_age: None,
@@ -1864,6 +1904,7 @@ mod tests {
             yes: true,
             force: false,
             no_ignore_locks: false,
+            no_check_busy: false,
             dry_run: false,
             no_fetch: false,
             no_pull: true,
@@ -1979,8 +2020,16 @@ mod tests {
             .map(String::from)
             .to_vec();
 
-        let (found, warnings) =
-            dirty_branches(&git, &candidates, &wt_map, &young, &HashSet::new(), 2, true);
+        let (found, warnings) = dirty_branches(
+            &git,
+            &candidates,
+            &wt_map,
+            &HashMap::new(),
+            &young,
+            &HashSet::new(),
+            2,
+            true,
+        );
 
         assert_eq!(found, HashSet::from(["dirty".to_string()]));
         assert!(warnings.is_empty(), "{warnings:?}");
@@ -1998,6 +2047,7 @@ mod tests {
             &git,
             &["gone".to_string()],
             &wt_map,
+            &HashMap::new(),
             &HashSet::new(),
             &HashSet::new(),
             1,
@@ -2191,6 +2241,7 @@ mod tests {
         let (_dir, git) = crate::test_helpers::init_repo()?;
 
         let config_with = Config {
+            check_busy: None,
             no_remote: None,
             ignore_locks: None,
             protected: vec!["main".to_string()],
@@ -2213,6 +2264,7 @@ mod tests {
             remotes: None,
             no_remote: None,
             ignore_locks: None,
+            check_busy: None,
             worktrunk: None,
             effort: None,
             min_age: None,
@@ -2392,17 +2444,20 @@ mod tests {
         let empty: HashSet<PathBuf> = HashSet::new();
 
         assert_eq!(
-            worktree_guard(&wt, &young, &empty),
+            worktree_guard(&wt, &young, &empty, &HashMap::new()),
             Some(WorktreeGuard::Locked),
             "a lock is the more specific reason and should win"
         );
 
         wt.is_locked = false;
         assert_eq!(
-            worktree_guard(&wt, &young, &empty),
+            worktree_guard(&wt, &young, &empty, &HashMap::new()),
             Some(WorktreeGuard::TooYoung)
         );
-        assert_eq!(worktree_guard(&wt, &HashSet::new(), &empty), None);
+        assert_eq!(
+            worktree_guard(&wt, &HashSet::new(), &empty, &HashMap::new()),
+            None
+        );
     }
 
     #[test]
@@ -2417,10 +2472,13 @@ mod tests {
         let small: HashSet<PathBuf> = [wt.path.clone()].into_iter().collect();
 
         assert_eq!(
-            worktree_guard(&wt, &HashSet::new(), &small),
+            worktree_guard(&wt, &HashSet::new(), &small, &HashMap::new()),
             Some(WorktreeGuard::TooSmall)
         );
-        assert_eq!(worktree_guard(&wt, &HashSet::new(), &HashSet::new()), None);
+        assert_eq!(
+            worktree_guard(&wt, &HashSet::new(), &HashSet::new(), &HashMap::new()),
+            None
+        );
     }
 
     #[test]
@@ -3603,6 +3661,7 @@ mod tests {
             remotes: None,
             no_remote: None,
             ignore_locks: None,
+            check_busy: None,
             worktrunk: None,
             effort: None,
             min_age: None,

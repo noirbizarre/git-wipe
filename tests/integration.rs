@@ -16,6 +16,243 @@ use common::{
 
 // ── CLI basics ───────────────────────────────────────────────────────
 
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+mod busy_worktrees {
+    use super::*;
+    use std::path::Path;
+
+    struct LiveChild(std::process::Child);
+    impl Drop for LiveChild {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn sleep_at(path: &Path) -> LiveChild {
+        // Successful spawn waits for exec, which happens after the child's chdir.
+        LiveChild(
+            StdCommand::new("sleep")
+                .arg("120")
+                .current_dir(path)
+                .spawn()
+                .unwrap(),
+        )
+    }
+
+    fn cleanup(dir: &TempDir, extra: &[&str]) -> serde_json::Value {
+        let mut args = vec!["--json", "--no-fetch", "--no-pull", "--local-only"];
+        args.extend_from_slice(extra);
+        json_output(dir, &args)
+    }
+
+    fn has_busy(doc: &serde_json::Value) -> bool {
+        doc["entries"].as_array().unwrap().iter().any(|row| {
+            row["status"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|flag| flag == "busy")
+        })
+    }
+
+    #[test]
+    fn busy_worktrees_survive_yes_json_and_dry_run_until_explicit_force() {
+        for backend in ["--no-worktrunk", "--worktrunk"] {
+            if backend == "--worktrunk"
+                && !StdCommand::new("wt")
+                    .arg("--version")
+                    .output()
+                    .is_ok_and(|o| o.status.success())
+            {
+                continue;
+            }
+            let dir = init_repo();
+            configure(&dir);
+            let wt = add_merged_worktree(&dir, "feature/busy", "busy");
+            let child = sleep_at(&wt);
+            let output = Command::new(assert_cmd::cargo::cargo_bin!("git-wipe"))
+                .current_dir(dir.path())
+                .args([
+                    "-y",
+                    "--no-fetch",
+                    "--no-pull",
+                    "--local-only",
+                    "--no-color",
+                    backend,
+                ])
+                .assert()
+                .success()
+                .get_output()
+                .clone();
+            let text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(
+                text.contains(&child.0.id().to_string()) && text.contains("sleep"),
+                "{text}"
+            );
+            for extra in [vec![backend], vec![backend, "--dry-run"]] {
+                let doc = cleanup(&dir, &extra);
+                assert_eq!(doc["local"]["worktrees"][0]["status"], "busy", "{doc}");
+                assert!(wt.exists());
+                assert!(git_branches(&dir).contains(&"feature/busy".to_string()));
+            }
+            for (flag, value, expected) in [
+                ("--min-age", "1w", "too_young"),
+                ("--min-size", "2G", "too_small"),
+            ] {
+                let doc = cleanup(&dir, &[backend, "--force", flag, value]);
+                assert_eq!(doc["local"]["worktrees"][0]["status"], expected, "{doc}");
+                assert!(wt.exists());
+            }
+            let doc = cleanup(&dir, &[backend, "--force"]);
+            assert!(!wt.exists(), "{doc}");
+        }
+    }
+
+    #[test]
+    fn busy_status_obeys_configuration_and_last_cli_flag_without_hiding_rows() {
+        let dir = init_repo();
+        configure(&dir);
+        let wt = add_merged_worktree(&dir, "feature/busy", "busy");
+        let nested = wt.join("nested");
+        std::fs::create_dir(&nested).unwrap();
+        let _child = sleep_at(&nested);
+        let doc = json_output(&dir, &["status", "--json"]);
+        assert!(has_busy(&doc));
+        assert_eq!(doc["version"], 1);
+        let count = doc["entries"].as_array().unwrap().len();
+        json_output(&dir, &["config", "set", "checkbusy", "false", "--json"]);
+        let listed = json_output(&dir, &["config", "list", "--json"]);
+        assert_eq!(listed["check_busy"], false);
+        for (args, expected) in [
+            (vec!["status", "--json"], false),
+            (vec!["--check-busy", "status", "--json"], true),
+            (
+                vec!["status", "--json", "--no-check-busy", "--check-busy"],
+                true,
+            ),
+            (
+                vec!["--check-busy", "list", "--json", "--no-check-busy"],
+                false,
+            ),
+        ] {
+            let doc = json_output(&dir, &args);
+            assert_eq!(has_busy(&doc), expected, "{args:?}: {doc}");
+            assert_eq!(doc["entries"].as_array().unwrap().len(), count);
+        }
+        assert_eq!(
+            cleanup(&dir, &["--check-busy"])["local"]["worktrees"][0]["status"],
+            "busy"
+        );
+        let doc = cleanup(&dir, &[]);
+        assert!(!wt.exists(), "{doc}");
+    }
+
+    #[test]
+    fn no_check_busy_restores_removal_even_with_a_live_process() {
+        let dir = init_repo();
+        configure(&dir);
+        let wt = add_merged_worktree(&dir, "feature/busy", "busy");
+        let _child = sleep_at(&wt);
+        let doc = cleanup(&dir, &["--no-check-busy"]);
+        assert!(!wt.exists(), "{doc}");
+    }
+
+    #[test]
+    fn busy_stale_locks_are_not_mutated_and_force_still_respects_real_locks() {
+        let dir = init_repo();
+        configure(&dir);
+        let wt = add_merged_worktree(&dir, "feature/busy", "busy");
+        let _child = sleep_at(&wt);
+        let reason = format!("pid {}", common::DEAD_PID);
+        assert!(
+            StdCommand::new("git")
+                .args(["worktree", "lock", "--reason", &reason])
+                .arg(&wt)
+                .current_dir(dir.path())
+                .status()
+                .unwrap()
+                .success()
+        );
+        let doc = cleanup(&dir, &[]);
+        assert_eq!(doc["local"]["worktrees"][0]["status"], "busy", "{doc}");
+        assert!(doc["local"]["worktrees"][0].get("stale_lock").is_none());
+        let locks = StdCommand::new("git")
+            .args(["worktree", "list", "--porcelain"])
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&locks.stdout).contains(&reason));
+        assert!(
+            StdCommand::new("git")
+                .args(["worktree", "unlock"])
+                .arg(&wt)
+                .current_dir(dir.path())
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            StdCommand::new("git")
+                .args(["worktree", "lock"])
+                .arg(&wt)
+                .current_dir(dir.path())
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert_eq!(
+            cleanup(&dir, &["--force"])["local"]["worktrees"][0]["status"],
+            "locked"
+        );
+        assert!(wt.exists());
+    }
+
+    #[test]
+    fn busy_orphans_are_preserved() {
+        let dir = init_repo();
+        configure(&dir);
+        let wt = add_merged_worktree(&dir, "feature/busy", "busy");
+        let _child = sleep_at(&wt);
+        assert!(
+            StdCommand::new("git")
+                .args(["update-ref", "-d", "refs/heads/feature/busy"])
+                .current_dir(dir.path())
+                .status()
+                .unwrap()
+                .success()
+        );
+        let doc = cleanup(&dir, &[]);
+        assert_eq!(doc["local"]["worktrees"][0]["status"], "busy", "{doc}");
+        assert_eq!(doc["local"]["worktrees"][0]["kind"], "orphan");
+        assert!(wt.exists());
+    }
+
+    #[test]
+    fn running_inside_a_worktree_and_idle_shells_do_not_pin_it() {
+        let dir = init_repo();
+        configure(&dir);
+        let wt = add_merged_worktree(&dir, "feature/busy", "busy");
+        let _shell = LiveChild(
+            StdCommand::new("sh")
+                .arg("-i")
+                .current_dir(&wt)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+        assert!(!has_busy(&json_output_at(&wt, &["status", "--json"])));
+        let doc = cleanup(&dir, &[]);
+        assert!(!wt.exists(), "{doc}");
+    }
+}
+
 // Unix PTYs preserve stream bytes; ConPTY adds its own screen-control styling,
 // which cannot establish whether the binary itself emitted ANSI under --no-color.
 #[cfg(unix)]
