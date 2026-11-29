@@ -1260,15 +1260,15 @@ fn configured_repository_lists_can_be_edited_replaced_and_used_for_detection() {
             .assert()
             .success();
     };
-    config(&["add-forge-repo", "origin"]);
-    config(&["add-forge-repo", "https://github.com/team/project.git"]);
-    config(&["remove-forge-repo", "origin"]);
+    config(&["add", "forgerepo", "origin"]);
+    config(&["add", "forgerepo", "https://github.com/team/project.git"]);
+    config(&["remove", "forgerepo", "origin"]);
     let forge = FakeForge::start(github(vec![(AMENDED, tip(p, AMENDED))]));
     let run = wipe(p, &forge.url, TOKEN, &["--forge"]);
     assert_eq!(run.reason(AMENDED).as_deref(), Some("pr-merged"));
     let body: Value = serde_json::from_str(&forge.requests()[0].body).unwrap();
     assert_eq!(body["variables"]["owner"], "team");
-    config(&["add-forge-repo", "origin"]);
+    config(&["add", "forgerepo", "origin"]);
     config(&["set", "forgerepo", "origin"]);
     assert_eq!(git(p, &["config", "--get-all", "wipe.forgerepo"]), "origin");
     let output = Command::cargo_bin("git-wipe")

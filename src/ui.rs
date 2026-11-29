@@ -303,6 +303,7 @@ impl Ui {
     }
 
     /// Print a blank line.
+    #[cfg(test)]
     pub fn blank(&self) {
         self.write_line("");
     }
@@ -323,15 +324,19 @@ impl Ui {
         self.muted(&format!("  (dry-run) {text}"));
     }
 
-    /// Print an indented `label: value` pair, with the label emphasised.
+    /// Print a flush-left config field with a colored label and muted defaults.
     ///
-    /// Owns both the indentation and the label styling so callers never need
+    /// Owns the label styling so callers never need
     /// to reach for the style presets themselves.
     pub fn field(&self, label: &str, value: &str) {
         self.write_line(&format!(
-            "  {} {}",
-            self.bold_style.apply_to(format!("{label}:")),
-            value
+            "{} {}",
+            self.heading_style.apply_to(format!("{label}:")),
+            if value.starts_with('(') {
+                self.muted_style.apply_to(value).to_string()
+            } else {
+                value.to_string()
+            }
         ));
     }
 

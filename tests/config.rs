@@ -1,0 +1,416 @@
+//! Configuration scope and literal-value contracts, isolated from user settings.
+
+use assert_cmd::Command;
+use std::path::PathBuf;
+use std::process::Command as GitCommand;
+use tempfile::TempDir;
+
+struct Sandbox {
+    home: TempDir,
+    repo: PathBuf,
+}
+
+impl Sandbox {
+    fn new() -> Self {
+        let home = tempfile::tempdir().unwrap();
+        let repo = home.path().join("repo");
+        assert!(
+            GitCommand::new("git")
+                .arg("init")
+                .arg(&repo)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        Self { home, repo }
+    }
+
+    fn command(&self, in_repo: bool) -> Command {
+        let mut command = Command::new(assert_cmd::cargo::cargo_bin!("git-wipe"));
+        command
+            .current_dir(if in_repo {
+                &self.repo
+            } else {
+                self.home.path()
+            })
+            .env("HOME", self.home.path())
+            .env("XDG_CONFIG_HOME", self.home.path().join("xdg"))
+            .env("GIT_CONFIG_GLOBAL", self.home.path().join("global"))
+            .env("GIT_CONFIG_NOSYSTEM", "1");
+        command
+    }
+
+    fn run(&self, in_repo: bool, args: &[&str]) -> Vec<u8> {
+        self.command(in_repo)
+            .args(args)
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone()
+    }
+
+    fn json(&self, in_repo: bool, args: &[&str]) -> serde_json::Value {
+        let mut args = args.to_vec();
+        args.push("--json");
+        serde_json::from_slice(&self.run(in_repo, &args)).unwrap()
+    }
+}
+
+#[test]
+fn all_global_actions_work_outside_a_repository_and_preserve_local_overrides() {
+    let sandbox = Sandbox::new();
+    sandbox.run(false, &["config", "set", "--global", "effort", "3"]);
+    sandbox.run(true, &["config", "set", "effort", "1"]);
+    assert_eq!(sandbox.run(true, &["config", "get", "effort"]), b"1\n");
+    assert_eq!(
+        sandbox.run(true, &["config", "get", "--global", "effort"]),
+        b"3\n"
+    );
+    assert_eq!(
+        sandbox.run(false, &["config", "--global", "get", "wipe.effort"]),
+        b"3\n"
+    );
+
+    sandbox.run(false, &["config", "add", "--global", "protected", "main"]);
+    sandbox.run(
+        false,
+        &["config", "add", "--global", "protected", "release/*"],
+    );
+    sandbox.run(true, &["config", "add", "protected", "local"]);
+    sandbox.run(
+        false,
+        &["config", "remove", "--global", "protected", "release/*"],
+    );
+    assert_eq!(
+        sandbox.run(true, &["config", "get", "--all", "protected"]),
+        b"main\nlocal\n"
+    );
+
+    let global = sandbox.json(false, &["config", "list", "--global"]);
+    assert_eq!(global["effort"], 3);
+    assert_eq!(global["protected"], serde_json::json!(["main"]));
+    let local = sandbox.json(true, &["config", "list"]);
+    assert_eq!(local["effort"], 1);
+    assert_eq!(local["protected"], serde_json::json!(["main", "local"]));
+    sandbox.run(true, &["config", "set", "protected", "replacement"]);
+    assert_eq!(
+        sandbox.run(true, &["config", "get", "--all", "protected"]),
+        b"main\nreplacement\n"
+    );
+    sandbox.run(true, &["config", "unset", "protected"]);
+    assert_eq!(
+        sandbox.run(true, &["config", "get", "--all", "protected"]),
+        b"main\n"
+    );
+
+    sandbox.run(false, &["config", "unset", "--global", "effort"]);
+    sandbox
+        .command(false)
+        .args(["config", "get", "--global", "effort"])
+        .assert()
+        .code(1)
+        .stdout("")
+        .stderr("");
+    assert_eq!(sandbox.run(true, &["config", "get", "effort"]), b"1\n");
+    sandbox.run(false, &["config", "remove", "--global", "ignore", "absent"]);
+    sandbox.run(false, &["config", "unset", "--global", "ignore"]);
+}
+
+#[test]
+fn config_values_roundtrip_empty_multiline_whitespace_and_literal_duplicates() {
+    let sandbox = Sandbox::new();
+    for value in [
+        "",
+        " line one\nline two \n",
+        ".*",
+        "release/*",
+        ".*",
+        "last",
+    ] {
+        sandbox.run(false, &["config", "add", "--global", "protected", value]);
+    }
+    let values = sandbox.json(false, &["config", "get", "--global", "--all", "protected"]);
+    assert_eq!(
+        values["values"],
+        serde_json::json!([
+            "",
+            " line one\nline two \n",
+            ".*",
+            "release/*",
+            ".*",
+            "last"
+        ])
+    );
+    assert_eq!(
+        sandbox.run(false, &["config", "get", "--global", "protected"]),
+        b"last\n"
+    );
+    sandbox.run(false, &["config", "remove", "--global", "protected", ".*"]);
+    sandbox.run(
+        false,
+        &["config", "remove", "--global", "protected", "release/*"],
+    );
+    let values = sandbox.json(false, &["config", "get", "--global", "--all", "protected"]);
+    assert_eq!(
+        values["values"],
+        serde_json::json!(["", " line one\nline two \n", "last"])
+    );
+    for value in ["", " line one\nline two \n"] {
+        sandbox.run(false, &["config", "remove", "--global", "protected", value]);
+    }
+    assert_eq!(
+        sandbox.run(false, &["config", "get", "--global", "--all", "protected"]),
+        b"last\n"
+    );
+    sandbox.run(false, &["config", "set", "--global", "protected", ""]);
+    assert_eq!(
+        sandbox.run(false, &["config", "get", "--global", "protected"]),
+        b"\n"
+    );
+    let value = sandbox.json(false, &["config", "get", "--global", "protected"]);
+    assert_eq!(value["status"], "success");
+    assert_eq!(value["values"], serde_json::json!([""]));
+    sandbox.run(false, &["config", "add", "--global", "jobs", "2"]);
+    sandbox.run(false, &["config", "add", "--global", "jobs", "3"]);
+    sandbox.run(false, &["config", "set", "--global", "jobs", "4"]);
+    assert_eq!(
+        sandbox.run(false, &["config", "get", "--global", "--all", "jobs"]),
+        b"4\n"
+    );
+}
+
+#[test]
+fn absent_gets_exit_one_and_json_errors_keep_the_action_key_and_scope() {
+    let sandbox = Sandbox::new();
+    for all in [false, true] {
+        let mut args = vec!["config", "get", "--global", "effort"];
+        if all {
+            args.push("--all");
+        }
+        sandbox
+            .command(false)
+            .args(&args)
+            .assert()
+            .code(1)
+            .stdout("")
+            .stderr("");
+        args.push("--json");
+        let output = sandbox
+            .command(false)
+            .args(&args)
+            .assert()
+            .code(1)
+            .stderr("")
+            .get_output()
+            .stdout
+            .clone();
+        let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+        assert_eq!(value["status"], "missing");
+        assert_eq!(value["action"], "get");
+        assert_eq!(value["target"], "wipe.effort");
+        assert_eq!(value["scope"], "global");
+        assert_eq!(value["values"], serde_json::json!([]));
+    }
+    let output = sandbox
+        .command(false)
+        .args(["config", "get", "--global", "unrelated.key", "--json"])
+        .assert()
+        .failure()
+        .stderr("")
+        .get_output()
+        .stdout
+        .clone();
+    let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(value["status"], "error");
+    assert_eq!(value["action"], "get");
+    assert_eq!(value["target"], "unrelated.key");
+    assert_eq!(value["scope"], "global");
+    sandbox
+        .command(false)
+        .args(["config", "get", "effort"])
+        .assert()
+        .failure();
+}
+
+#[test]
+fn branch_flags_preserve_subsection_names_and_resolve_scope_overrides() {
+    let sandbox = Sandbox::new();
+    for suffix in ["wipe-protected", "wipe-ignored"] {
+        let key = format!("branch.Feature/v1.2.{suffix}");
+        sandbox.run(false, &["config", "set", "--global", &key, "true"]);
+        sandbox.run(true, &["config", "set", &key, "false"]);
+        assert_eq!(sandbox.run(true, &["config", "get", &key]), b"false\n");
+    }
+    let report = sandbox.json(true, &["config", "list"]);
+    assert_eq!(report["branch_protected"], serde_json::json!([]));
+    assert_eq!(report["branch_ignored"], serde_json::json!([]));
+    let report = sandbox.json(false, &["config", "list", "--global"]);
+    assert_eq!(
+        report["branch_protected"],
+        serde_json::json!(["Feature/v1.2"])
+    );
+    assert_eq!(
+        report["branch_ignored"],
+        serde_json::json!(["Feature/v1.2"])
+    );
+    sandbox
+        .command(false)
+        .args(["config", "list", "--global"])
+        .assert()
+        .success()
+        .stderr(predicates::str::contains("branch protected: Feature/v1.2"));
+    sandbox.run(
+        true,
+        &["config", "unset", "branch.Feature/v1.2.wipe-protected"],
+    );
+    let report = sandbox.json(true, &["config", "list"]);
+    assert_eq!(
+        report["branch_protected"],
+        serde_json::json!(["Feature/v1.2"])
+    );
+    sandbox
+        .command(true)
+        .args(["config", "set", "branch.Feature/v1.2.wipe-ignored", "maybe"])
+        .assert()
+        .failure();
+    for key in [
+        "branch..wipe-protected",
+        "core.editor",
+        "wipe.unknown",
+        "branch.main.remote",
+    ] {
+        sandbox
+            .command(true)
+            .args(["config", "set", key, "true"])
+            .assert()
+            .failure();
+    }
+    std::fs::write(
+        sandbox.home.path().join("global"),
+        "[branch \"Valueless\"]\nwipe-protected\nwipe-ignored =\n",
+    )
+    .unwrap();
+    let report = sandbox.json(false, &["config", "list", "--global"]);
+    assert_eq!(report["branch_protected"], serde_json::json!(["Valueless"]));
+    assert_eq!(report["branch_ignored"], serde_json::json!([]));
+}
+
+#[test]
+fn padded_branch_booleans_are_rejected_without_breaking_later_reads() {
+    let sandbox = Sandbox::new();
+    let key = "branch.main.wipe-protected";
+    sandbox.run(true, &["config", "set", key, "true"]);
+    for action in ["set", "add"] {
+        for value in [" true ", "false ", "\tyes", " on\n"] {
+            sandbox
+                .command(true)
+                .args(["config", action, key, value])
+                .assert()
+                .failure()
+                .stderr(predicates::str::contains("without surrounding whitespace"));
+            assert_eq!(sandbox.run(true, &["config", "get", key]), b"true\n");
+            let report = sandbox.json(true, &["config", "list"]);
+            assert_eq!(report["branch_protected"], serde_json::json!(["main"]));
+        }
+    }
+}
+
+#[test]
+fn an_empty_global_summary_recommends_a_global_edit_outside_repositories() {
+    let sandbox = Sandbox::new();
+    sandbox
+        .command(false)
+        .args(["config", "list", "--global"])
+        .assert()
+        .success()
+        .stderr(predicates::str::contains(
+            "git wipe config set --global effort 2",
+        ));
+}
+
+#[test]
+fn remote_edits_never_change_the_separate_deletion_preference() {
+    let sandbox = Sandbox::new();
+    sandbox.run(false, &["config", "set", "--global", "noremote", "true"]);
+    for action in ["set", "add", "remove"] {
+        sandbox.run(false, &["config", action, "--global", "remote", "origin"]);
+        sandbox.run(true, &["config", action, "remote", "upstream"]);
+        assert_eq!(sandbox.run(true, &["config", "get", "noremote"]), b"true\n");
+    }
+}
+
+#[test]
+fn a_locked_global_config_reports_failure_without_losing_existing_values() {
+    let sandbox = Sandbox::new();
+    sandbox.run(false, &["config", "set", "--global", "effort", "2"]);
+    std::fs::write(sandbox.home.path().join("global.lock"), "locked").unwrap();
+    sandbox
+        .command(false)
+        .args(["config", "set", "--global", "effort", "3"])
+        .assert()
+        .failure();
+    assert_eq!(
+        sandbox.run(false, &["config", "get", "--global", "effort"]),
+        b"2\n"
+    );
+}
+
+#[test]
+fn config_help_contains_examples_without_analysis_flags_or_removed_commands() {
+    let sandbox = Sandbox::new();
+    for action in [
+        None,
+        Some("set"),
+        Some("get"),
+        Some("add"),
+        Some("remove"),
+        Some("unset"),
+        Some("list"),
+    ] {
+        let mut args = vec!["config"];
+        args.extend(action);
+        args.push("--help");
+        let text = String::from_utf8(sandbox.run(false, &args)).unwrap();
+        for flag in [
+            "--effort",
+            "--jobs",
+            "--min-age",
+            "--min-size",
+            "--size",
+            "--forge",
+            "--check-busy",
+            "--no-ignore-locks",
+        ] {
+            assert!(!text.contains(flag), "{args:?}: {text}");
+        }
+        assert!(text.contains("--global"));
+        assert!(text.contains("--json"));
+        assert!(text.contains("--no-color"));
+        if action == Some("set") {
+            assert!(text.contains("branch.main.wipe-protected"));
+            assert!(text.contains("config add protected"));
+        }
+    }
+    for action in [
+        "add-protected",
+        "remove-protected",
+        "add-ignore",
+        "remove-ignore",
+        "add-remote",
+        "remove-remote",
+        "add-forge-repo",
+        "remove-forge-repo",
+        "protect",
+        "unprotect",
+        "ignore",
+        "unignore",
+    ] {
+        sandbox
+            .command(true)
+            .args(["config", action, "main"])
+            .assert()
+            .code(2);
+    }
+}

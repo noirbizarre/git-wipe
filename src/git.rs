@@ -323,6 +323,39 @@ pub fn worktrunk_available() -> bool {
         .is_ok_and(|status| status.success())
 }
 
+/// Configuration sources to read; effective reads preserve Git precedence.
+#[derive(Debug, Clone, Copy, Default)]
+pub enum ConfigReadScope {
+    #[default]
+    Effective,
+    Global,
+}
+
+impl ConfigReadScope {
+    fn args(self) -> &'static [&'static str] {
+        match self {
+            Self::Effective => &[],
+            Self::Global => &["--global"],
+        }
+    }
+}
+
+/// Writes always target one explicit scope, including in linked worktrees.
+#[derive(Debug, Clone, Copy)]
+pub enum ConfigWriteScope {
+    Local,
+    Global,
+}
+
+impl ConfigWriteScope {
+    fn flag(self) -> &'static str {
+        match self {
+            Self::Local => "--local",
+            Self::Global => "--global",
+        }
+    }
+}
+
 /// A thin wrapper around git CLI invocations.
 #[derive(Debug, Clone)]
 pub struct Git {
@@ -1290,43 +1323,47 @@ impl Git {
 
     /// Get all values for a multi-valued config key.
     pub fn config_get_all(&self, key: &str) -> Result<Vec<String>> {
-        match self.run(&["config", "--get-all", key]) {
-            Ok(out) => Ok(out
-                .lines()
-                .filter(|l| !l.is_empty())
-                .map(|l| l.to_string())
-                .collect()),
-            Err(e) if is_unset_key(&e) => Ok(vec![]),
-            Err(e) => Err(e),
-        }
+        self.config_get_all_scoped(key, ConfigReadScope::Effective)
     }
 
-    /// Local edits must not copy effective inherited values into this scope.
-    fn config_get_all_local(&self, key: &str) -> Result<Vec<String>> {
-        match self.run(&["config", "--local", "--get-all", key]) {
-            Ok(out) => Ok(out
-                .lines()
-                .filter(|l| !l.is_empty())
-                .map(String::from)
-                .collect()),
-            Err(e) if is_unset_key(&e) => Ok(Vec::new()),
-            Err(e) => Err(e),
+    /// NUL records preserve empty values, newlines, and surrounding whitespace.
+    pub fn config_get_all_scoped(&self, key: &str, scope: ConfigReadScope) -> Result<Vec<String>> {
+        let mut args = vec!["config"];
+        args.extend(scope.args());
+        args.extend(["--null", "--get-all", key]);
+        let output = self.spawn(&args)?;
+        if !output.status.success() {
+            let error = anyhow::Error::new(command_error("git", &args, &output));
+            return if is_unset_key(&error) {
+                Ok(Vec::new())
+            } else {
+                Err(error)
+            };
         }
+        let text = String::from_utf8(output.stdout).context("Git config values must be UTF-8")?;
+        Ok(text.split_terminator('\0').map(String::from).collect())
     }
 
     /// Get a single config value.
     pub fn config_get(&self, key: &str) -> Result<Option<String>> {
-        match self.run(&["config", "--get", key]) {
-            Ok(val) if !val.is_empty() => Ok(Some(val)),
-            Ok(_) => Ok(None),
-            Err(e) if is_unset_key(&e) => Ok(None),
-            Err(e) => Err(e),
-        }
+        self.config_get_scoped(key, ConfigReadScope::Effective)
     }
 
-    /// Read a Git boolean without conflating a valueless true with an absent key.
-    pub fn config_get_bool(&self, key: &str) -> Result<Option<bool>> {
-        match self.run(&["config", "--type=bool", "--get", key]) {
+    /// A scalar uses the last value, matching Git's effective precedence.
+    pub fn config_get_scoped(&self, key: &str, scope: ConfigReadScope) -> Result<Option<String>> {
+        Ok(self.config_get_all_scoped(key, scope)?.pop())
+    }
+
+    /// Let Git distinguish valueless true from an explicitly empty false.
+    pub fn config_get_bool_scoped(
+        &self,
+        key: &str,
+        scope: ConfigReadScope,
+    ) -> Result<Option<bool>> {
+        let mut args = vec!["config"];
+        args.extend(scope.args());
+        args.extend(["--type=bool", "--get", key]);
+        match self.run(&args) {
             // Git canonicalizes both valueless entries and explicit empty values.
             Ok(value) => Ok(Some(value == "true")),
             Err(e) if is_unset_key(&e) => Ok(None),
@@ -1343,6 +1380,50 @@ impl Git {
     pub fn config_set(&self, key: &str, value: &str) -> Result<()> {
         self.run(&["config", "--local", key, value])?;
         Ok(())
+    }
+
+    /// Replace in one Git transaction, including accidentally duplicated scalars.
+    pub fn config_set_scoped(&self, key: &str, value: &str, scope: ConfigWriteScope) -> Result<()> {
+        self.run(&["config", scope.flag(), "--replace-all", key, value])?;
+        Ok(())
+    }
+
+    /// Append without altering inherited values or other settings.
+    pub fn config_add_scoped(&self, key: &str, value: &str, scope: ConfigWriteScope) -> Result<()> {
+        self.run(&["config", scope.flag(), "--add", key, value])?;
+        Ok(())
+    }
+
+    /// Clear a key, or only exact matching values, without interpreting a regex.
+    pub fn config_unset_scoped(
+        &self,
+        key: &str,
+        value: Option<&str>,
+        scope: ConfigWriteScope,
+    ) -> Result<()> {
+        let mut args = vec!["config", scope.flag()];
+        if value.is_some() {
+            // --fixed-value has been available since Git 2.30 (December 2020).
+            args.push("--fixed-value");
+        }
+        args.extend(["--unset-all", key]);
+        if let Some(value) = value {
+            args.push(value);
+        }
+        match self.run(&args) {
+            Ok(_) => Ok(()),
+            Err(error) if is_unset_noop(&error) => {
+                if let (Some(value), ConfigWriteScope::Local) = (value, scope)
+                    && self.config_get_all(key)?.iter().any(|v| v == value)
+                {
+                    anyhow::bail!(
+                        "{key} = {value} is inherited, not repository-local; use `git config --show-origin --get-all {key}` to locate and edit its source"
+                    );
+                }
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// Add a value to a multi-valued config key.
@@ -1367,36 +1448,28 @@ impl Git {
         }
     }
 
-    /// Remove a single value from a multi-valued config key, preserving the
-    /// order of the values that remain.
-    ///
-    /// `git config --unset` takes a value regex rather than a literal, so
-    /// removing one entry safely means rewriting the whole key: read the
-    /// values, drop the matching ones, clear the key and re-add the rest in
-    /// their original order. Removing a value that is not present is a no-op.
+    /// Test convenience for literal local removal, preserving survivor order.
+    #[cfg(test)]
     pub fn config_remove_value(&self, key: &str, value: &str) -> Result<()> {
-        let mut values = self.config_get_all_local(key)?;
-        let before = values.len();
-        values.retain(|v| v != value);
-        if values.len() == before {
-            if self.config_get_all(key)?.iter().any(|v| v == value) {
-                anyhow::bail!(
-                    "{key} = {value} is inherited, not repository-local; use `git config --show-origin --get-all {key}` to locate and edit its source"
-                );
-            }
-            return Ok(());
-        }
-
-        self.config_unset_all(key)?;
-        for remaining in &values {
-            self.config_add(key, remaining)?;
-        }
-        Ok(())
+        self.config_unset_scoped(key, Some(value), ConfigWriteScope::Local)
     }
 
     /// Check whether a config section exists.
     pub fn config_section_exists(&self, section: &str) -> Result<bool> {
-        match self.run(&["config", "--get-regexp", &format!("^{section}\\.")]) {
+        self.config_section_exists_scoped(section, ConfigReadScope::Effective)
+    }
+
+    /// Scope section detection as well as values so local config cannot leak globally.
+    pub fn config_section_exists_scoped(
+        &self,
+        section: &str,
+        scope: ConfigReadScope,
+    ) -> Result<bool> {
+        let pattern = format!("^{section}\\.");
+        let mut args = vec!["config"];
+        args.extend(scope.args());
+        args.extend(["--get-regexp", &pattern]);
+        match self.run(&args) {
             Ok(out) => Ok(!out.is_empty()),
             Err(e) if is_unset_key(&e) => Ok(false),
             Err(e) => Err(e),
@@ -1408,17 +1481,26 @@ impl Git {
     /// Return the names of branches whose `branch.<name>.<suffix>` key is set
     /// to `true` in git config.
     fn branch_flag_list(&self, suffix: &str) -> Result<Vec<String>> {
+        self.branch_flag_list_scoped(suffix, ConfigReadScope::Effective)
+    }
+
+    /// Resolve each flag separately so a later false overrides an inherited true.
+    pub fn branch_flag_list_scoped(
+        &self,
+        suffix: &str,
+        scope: ConfigReadScope,
+    ) -> Result<Vec<String>> {
         let pattern = format!(r"^branch\..*\.{suffix}$");
         let dot_suffix = format!(".{suffix}");
-        match self.run(&["config", "--get-regexp", &pattern]) {
+        let mut args = vec!["config"];
+        args.extend(scope.args());
+        args.extend(["--name-only", "--get-regexp", &pattern]);
+        match self.run(&args) {
             Ok(out) => {
                 let mut branches = Vec::new();
-                for line in out.lines().filter(|l| !l.is_empty()) {
-                    // Each line: "branch.<name>.<suffix> true"
-                    let mut parts = line.splitn(2, ' ');
-                    if let (Some(key), Some(value)) = (parts.next(), parts.next())
-                        && parse_git_bool(value) == Some(true)
-                    {
+                let mut seen = HashSet::new();
+                for key in out.lines().filter(|l| !l.is_empty()) {
+                    if seen.insert(key) && self.config_get_bool_scoped(key, scope)? == Some(true) {
                         // Extract branch name from "branch.<name>.<suffix>"
                         if let Some(name) = key
                             .strip_prefix("branch.")
@@ -1439,6 +1521,7 @@ impl Git {
     ///
     /// Uses `--local` to target the shared `.git/config`.
     /// See [`config_set`](Self::config_set) for rationale.
+    #[cfg(test)]
     fn set_branch_flag(&self, branch: &str, suffix: &str, enabled: bool) -> Result<()> {
         let key = format!("branch.{branch}.{suffix}");
         if enabled {
@@ -1461,6 +1544,7 @@ impl Git {
     }
 
     /// Set or unset per-branch protection for a given branch.
+    #[cfg(test)]
     pub fn set_branch_protected(&self, branch: &str, protected: bool) -> Result<()> {
         self.set_branch_flag(branch, "wipe-protected", protected)
     }
@@ -1472,6 +1556,7 @@ impl Git {
     }
 
     /// Set or unset the per-branch ignore flag for a given branch.
+    #[cfg(test)]
     pub fn set_branch_ignored(&self, branch: &str, ignored: bool) -> Result<()> {
         self.set_branch_flag(branch, "wipe-ignored", ignored)
     }

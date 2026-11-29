@@ -58,7 +58,12 @@ fn main() -> ExitCode {
         ui::Ui::new()
     };
 
-    match git.is_inside_work_tree() {
+    let global_config = matches!(cli.command, Some(Command::Config { global: true, .. }));
+    match if global_config {
+        Ok(true)
+    } else {
+        git.is_inside_work_tree()
+    } {
         Ok(true) => {}
         Ok(false) => {
             let err = anyhow::anyhow!("Not a git repository (or any of the parent directories).");
@@ -79,15 +84,16 @@ fn main() -> ExitCode {
     // Retain command identity so fatal responses use the invoked schema.
     let result = match &cli.command {
         Some(Command::Setup) => config::Config::interactive_setup(&git, &ui).map(|_| ()),
-        Some(Command::Config { action }) => {
-            handle_config_command(&git, &ui, json, cli.no_color, action.clone())
+        Some(Command::Config { action, global }) => {
+            handle_config_command(&git, &ui, json, cli.no_color, *global, action.clone())
         }
-        Some(Command::Status { merged }) => handle_status(&git, &ui, &cli, *merged),
+        Some(Command::Status { merged, .. }) => handle_status(&git, &ui, &cli, *merged),
         None => handle_clean(&git, &ui, &cli),
     };
 
     match result {
         Ok(()) => ExitCode::SUCCESS,
+        Err(err) if err.is::<MissingConfigKey>() => ExitCode::FAILURE,
         Err(err) if is_cancelled(&err) => {
             report_cancelled(&ui, &cli, &git);
             ExitCode::FAILURE
@@ -115,7 +121,7 @@ fn parse_cli() -> Cli {
     }
     let matches = command.get_matches_from(&args);
     let mut cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
-    cli.resolve_busy_flag_order(&args);
+    cli.resolve_analysis_args();
     cli
 }
 
@@ -159,12 +165,16 @@ fn fatal_document(cli: &Cli, git: &git::Git, err: &anyhow::Error) -> Result<serd
             response.errors.push(error);
             Ok(serde_json::to_value(response)?)
         }
-        Some(Command::Config { action }) => {
-            let mutation = config_mutation_report(action);
+        Some(Command::Config { action, global }) => {
+            let mutation = config_mutation_report(action, *global);
             Ok(serde_json::json!({
                 "version": Report::VERSION, "status": "error",
-                "action": mutation.as_ref().map_or("list", |m| m.action),
-                "target": mutation.as_ref().map(|m| &m.target), "errors": [error]
+                "action": mutation.as_ref().map_or(if matches!(action, ConfigAction::Get { .. }) { "get" } else { "list" }, |m| m.action),
+                "scope": if *global { "global" } else if matches!(action, ConfigAction::Get { .. } | ConfigAction::List) { "effective" } else { "local" },
+                "target": mutation.as_ref().map(|m| m.target.clone()).or_else(|| match action {
+                    ConfigAction::Get { key, .. } => Some(config::normalize_key(key).unwrap_or_else(|_| key.clone())),
+                    _ => None,
+                }), "errors": [error]
             }))
         }
         None => {
@@ -255,288 +265,228 @@ fn short_cause(err: &anyhow::Error) -> String {
         .unwrap_or_else(|| err.to_string())
 }
 
-/// Whether a `[wipe]` key is stored as repeated git config entries.
-///
-/// Multi-valued keys cannot be written with a plain `git config <key> <value>`
-/// once they hold more than one entry.
-fn is_multi_valued(key: &str) -> bool {
-    matches!(
-        key.to_ascii_lowercase().as_str(),
-        "protected" | "ignore" | "remote" | "forgerepo"
-    )
-}
+/// Missing lookups exit unsuccessfully without being rendered as fatal failures.
+#[derive(Debug, thiserror::Error)]
+#[error("configuration key is not present")]
+struct MissingConfigKey;
 
 fn handle_config_command(
     git: &git::Git,
     ui: &ui::Ui,
     json: bool,
     no_color: bool,
+    global: bool,
     action: ConfigAction,
 ) -> Result<()> {
+    let read_scope = if global {
+        git::ConfigReadScope::Global
+    } else {
+        git::ConfigReadScope::Effective
+    };
+    let write_scope = if global {
+        git::ConfigWriteScope::Global
+    } else {
+        git::ConfigWriteScope::Local
+    };
     // Capture response metadata before dispatch consumes the argument strings.
-    let response = config_mutation_report(&action);
+    let response = config_mutation_report(&action, global);
     let result: Result<()> = match action {
         ConfigAction::List => {
+            let cfg = load_config_report(git, read_scope)?;
             if json {
-                return list_config_json(git, no_color);
+                return report::print_json(&cfg, no_color);
             }
-            match config::Config::try_load(git)? {
-                Some(cfg) => {
-                    ui.heading(&format!("Current configuration [{}]:", config::SECTION));
-                    ui.blank();
+            // Branch-only configuration still deserves a summary, without invented protection.
+            if cfg.configured || !cfg.branch_protected.is_empty() || !cfg.branch_ignored.is_empty()
+            {
+                ui.field(
+                    "protected",
+                    &if cfg.protected.is_empty() {
+                        "(none)".to_string()
+                    } else {
+                        cfg.protected.join(", ")
+                    },
+                );
+                ui.field(
+                    "ignore",
+                    &if cfg.ignore.is_empty() {
+                        "(none)".to_string()
+                    } else {
+                        cfg.ignore.join(", ")
+                    },
+                );
+                ui.field(
+                    "remotes",
+                    &match &cfg.remotes {
+                        Some(r) => r.join(", "),
+                        None => "(all)".to_string(),
+                    },
+                );
+                ui.field(
+                    "remote deletion",
+                    if cfg.no_remote == Some(true) {
+                        "disabled"
+                    } else {
+                        "enabled"
+                    },
+                );
 
-                    ui.field(
-                        "protected",
-                        &if cfg.protected.is_empty() {
-                            "(none)".to_string()
-                        } else {
-                            cfg.protected.join(", ")
-                        },
-                    );
-                    ui.field(
-                        "ignore",
-                        &if cfg.ignore.is_empty() {
-                            "(none)".to_string()
-                        } else {
-                            cfg.ignore.join(", ")
-                        },
-                    );
-                    ui.field(
-                        "remotes",
-                        &match &cfg.remotes {
-                            Some(r) => r.join(", "),
-                            None => "(all)".to_string(),
-                        },
-                    );
-                    ui.field(
-                        "remote deletion",
-                        if cfg.no_remote == Some(true) {
-                            "disabled"
-                        } else {
-                            "enabled"
-                        },
-                    );
+                ui.field(
+                    "ignore locks",
+                    match cfg.ignore_locks {
+                        Some(true) => "enabled",
+                        Some(false) => "disabled",
+                        None => "(default: enabled)",
+                    },
+                );
 
-                    ui.field(
-                        "ignore locks",
-                        match cfg.ignore_locks {
-                            Some(true) => "enabled",
-                            Some(false) => "disabled",
-                            None => "(default: enabled)",
-                        },
-                    );
+                ui.field(
+                    "check busy",
+                    match cfg.check_busy {
+                        Some(true) => "enabled",
+                        Some(false) => "disabled",
+                        None => "(default: enabled)",
+                    },
+                );
 
-                    ui.field(
-                        "check busy",
-                        match cfg.check_busy {
-                            Some(true) => "enabled",
-                            Some(false) => "disabled",
-                            None => "(default: enabled)",
-                        },
-                    );
+                ui.field(
+                    "branch protected",
+                    &if cfg.branch_protected.is_empty() {
+                        "(none)".to_string()
+                    } else {
+                        cfg.branch_protected.join(", ")
+                    },
+                );
 
-                    let branch_protected = git.branch_protected_list()?;
-                    ui.field(
-                        "branch protected",
-                        &if branch_protected.is_empty() {
-                            "(none)".to_string()
-                        } else {
-                            branch_protected.join(", ")
-                        },
-                    );
+                ui.field(
+                    "branch ignored",
+                    &if cfg.branch_ignored.is_empty() {
+                        "(none)".to_string()
+                    } else {
+                        cfg.branch_ignored.join(", ")
+                    },
+                );
 
-                    let branch_ignored = git.branch_ignored_list()?;
-                    ui.field(
-                        "branch ignored",
-                        &if branch_ignored.is_empty() {
-                            "(none)".to_string()
-                        } else {
-                            branch_ignored.join(", ")
-                        },
-                    );
+                ui.field(
+                    "worktrunk",
+                    match cfg.worktrunk {
+                        Some(true) => "enabled",
+                        Some(false) => "disabled",
+                        None => "(auto-detect)",
+                    },
+                );
 
-                    ui.field(
-                        "worktrunk",
-                        match cfg.worktrunk {
-                            Some(true) => "enabled",
-                            Some(false) => "disabled",
-                            None => "(auto-detect)",
-                        },
-                    );
+                ui.field(
+                    "effort",
+                    &match cfg.effort {
+                        Some(effort) => effort.to_string(),
+                        None => format!("(default: {})", branches::Effort::default()),
+                    },
+                );
 
-                    ui.field(
-                        "effort",
-                        &match cfg.effort {
-                            Some(effort) => effort.to_string(),
-                            None => format!("(default: {})", branches::Effort::default()),
-                        },
-                    );
+                ui.field(
+                    "min age",
+                    &match cfg.min_age {
+                        Some(min_age) => min_age.to_string(),
+                        None => format!("(default: {})", duration::MinAge::default()),
+                    },
+                );
 
-                    ui.field(
-                        "min age",
-                        &match cfg.min_age {
-                            Some(min_age) => min_age.to_string(),
-                            None => format!("(default: {})", duration::MinAge::default()),
-                        },
-                    );
+                ui.field(
+                    "min size",
+                    &match cfg.min_size {
+                        Some(min_size) => min_size.to_string(),
+                        None => format!("(default: {})", size::Size::default()),
+                    },
+                );
 
-                    ui.field(
-                        "min size",
-                        &match cfg.min_size {
-                            Some(min_size) => min_size.to_string(),
-                            None => format!("(default: {})", size::Size::default()),
-                        },
-                    );
+                ui.field(
+                    "jobs",
+                    &match cfg.jobs {
+                        Some(jobs) => jobs.to_string(),
+                        None => "(default: CPU count)".to_string(),
+                    },
+                );
 
-                    ui.field(
-                        "jobs",
-                        &match cfg.jobs {
-                            Some(jobs) => jobs.to_string(),
-                            None => "(default: CPU count)".to_string(),
-                        },
-                    );
-
-                    ui.field(
-                        "forge",
-                        &match cfg.forge {
-                            Some(forge::ForgeSetting::Off) | None => "disabled".to_string(),
-                            Some(forge::ForgeSetting::Auto) => "enabled (auto-detect)".to_string(),
-                            Some(forge::ForgeSetting::Kind(kind)) => format!("enabled ({kind})"),
-                        },
-                    );
-                    ui.field(
-                        "forge repositories",
-                        &cfg.forge_repos
-                            .as_ref()
-                            .map(|repositories| repositories.join(", "))
-                            .unwrap_or_else(|| "(inferred from protected branches)".to_string()),
-                    );
-                }
-                None => {
-                    ui.muted(
-                        "No configuration found. Run `git wipe setup` to start the setup wizard.",
-                    );
-                }
+                ui.field(
+                    "forge",
+                    &match cfg.forge {
+                        Some(forge::ForgeSetting::Off) | None => "disabled".to_string(),
+                        Some(forge::ForgeSetting::Auto) => "enabled (auto-detect)".to_string(),
+                        Some(forge::ForgeSetting::Kind(kind)) => format!("enabled ({kind})"),
+                    },
+                );
+                ui.field(
+                    "forge repositories",
+                    &cfg.forge_repos
+                        .as_ref()
+                        .map(|repositories| repositories.join(", "))
+                        .unwrap_or_else(|| "(inferred from protected branches)".to_string()),
+                );
+            } else if global {
+                ui.muted("No global configuration found. Set a preference with `git wipe config set --global effort 2`.");
+            } else {
+                ui.muted("No configuration found. Run `git wipe setup` to start the setup wizard.");
             }
             Ok(())
         }
 
         ConfigAction::Set { key, value } => {
-            let full_key = format!("{}.{key}", config::SECTION);
-            config::validate_value(&key, &value)
+            let full_key = config::normalize_key(&key)?;
+            config::validate_key_value(&full_key, &value)
                 .with_context(|| format!("invalid value for {full_key}"))?;
-            if is_multi_valued(&key) {
-                // `git config --local <key> <value>` refuses a key that already
-                // holds several values. Treat `set` as "replace every value"
-                // so the outcome matches the verb regardless of prior state.
-                git.config_unset_all(&full_key)?;
-                git.config_add(&full_key, &value)?;
-            } else {
-                git.config_set(&full_key, &value)?;
-            }
-            if key.eq_ignore_ascii_case("remote") {
-                // An explicit destination must override an inherited disable locally.
-                git.config_set("wipe.noremote", "false")?;
-            }
+            git.config_set_scoped(&full_key, &value, write_scope)?;
             ui.success(&format!("Set {key} = {value}"));
             Ok(())
         }
 
-        ConfigAction::AddProtected { pattern } => {
-            git.config_add(&format!("{}.protected", config::SECTION), &pattern)?;
-            ui.success(&format!(
-                "Added protected pattern: {}",
-                console::style(pattern).cyan()
-            ));
+        ConfigAction::Add { key, value } => {
+            let key = config::normalize_key(&key)?;
+            config::validate_key_value(&key, &value)
+                .with_context(|| format!("invalid value for {key}"))?;
+            git.config_add_scoped(&key, &value, write_scope)?;
+            ui.success(&format!("Added {key} = {value}"));
             Ok(())
         }
-
-        ConfigAction::RemoveProtected { pattern } => {
-            git.config_remove_value(&format!("{}.protected", config::SECTION), &pattern)?;
-            ui.success(&format!(
-                "Removed protected pattern: {}",
-                console::style(pattern).cyan()
-            ));
+        ConfigAction::Remove { key, value } => {
+            let key = config::normalize_key(&key)?;
+            git.config_unset_scoped(&key, Some(&value), write_scope)?;
+            ui.success(&format!("Removed {key} = {value}"));
             Ok(())
         }
-
-        ConfigAction::AddIgnore { pattern } => {
-            git.config_add(&format!("{}.ignore", config::SECTION), &pattern)?;
-            ui.success(&format!(
-                "Added ignore pattern: {}",
-                console::style(pattern).cyan()
-            ));
+        ConfigAction::Unset { key } => {
+            let key = config::normalize_key(&key)?;
+            git.config_unset_scoped(&key, None, write_scope)?;
+            ui.success(&format!("Unset {key}"));
             Ok(())
         }
-
-        ConfigAction::RemoveIgnore { pattern } => {
-            git.config_remove_value(&format!("{}.ignore", config::SECTION), &pattern)?;
-            ui.success(&format!(
-                "Removed ignore pattern: {}",
-                console::style(pattern).cyan()
-            ));
-            Ok(())
-        }
-
-        ConfigAction::AddRemote { name } => {
-            git.config_add(&format!("{}.remote", config::SECTION), &name)?;
-            git.config_set("wipe.noremote", "false")?;
-            ui.success(&format!("Added remote: {}", console::style(&name).cyan()));
-            Ok(())
-        }
-
-        ConfigAction::RemoveRemote { name } => {
-            git.config_remove_value(&format!("{}.remote", config::SECTION), &name)?;
-            ui.success(&format!("Removed remote: {}", console::style(&name).cyan()));
-            Ok(())
-        }
-
-        ConfigAction::AddForgeRepo { repository } => {
-            config::validate_value("forgerepo", &repository)?;
-            git.config_add(&format!("{}.forgerepo", config::SECTION), &repository)?;
-            ui.success(&format!("Added forge repository: {repository}"));
-            Ok(())
-        }
-
-        ConfigAction::RemoveForgeRepo { repository } => {
-            git.config_remove_value(&format!("{}.forgerepo", config::SECTION), &repository)?;
-            ui.success(&format!("Removed forge repository: {repository}"));
-            Ok(())
-        }
-
-        ConfigAction::Protect { branch } => {
-            git.set_branch_protected(&branch, true)?;
-            ui.success(&format!(
-                "Branch '{}' marked as protected",
-                console::style(&branch).cyan()
-            ));
-            Ok(())
-        }
-
-        ConfigAction::Unprotect { branch } => {
-            git.set_branch_protected(&branch, false)?;
-            ui.success(&format!(
-                "Branch '{}' is no longer protected",
-                console::style(&branch).cyan()
-            ));
-            Ok(())
-        }
-
-        ConfigAction::Ignore { branch } => {
-            git.set_branch_ignored(&branch, true)?;
-            ui.success(&format!(
-                "Branch '{}' is now ignored",
-                console::style(&branch).cyan()
-            ));
-            Ok(())
-        }
-
-        ConfigAction::Unignore { branch } => {
-            git.set_branch_ignored(&branch, false)?;
-            ui.success(&format!(
-                "Branch '{}' is no longer ignored",
-                console::style(&branch).cyan()
-            ));
+        ConfigAction::Get { key, all } => {
+            let key = config::normalize_key(&key)?;
+            let mut values = git.config_get_all_scoped(&key, read_scope)?;
+            if !all && let Some(last) = values.pop() {
+                values = vec![last];
+            }
+            let missing = values.is_empty();
+            if json {
+                report::print_json(
+                    &serde_json::json!({
+                        "status": if missing { "missing" } else { "success" },
+                        "action": "get", "target": key,
+                        "scope": if global { "global" } else { "effective" },
+                        "values": values,
+                    }),
+                    no_color,
+                )?;
+            } else {
+                use std::io::Write;
+                let mut stdout = std::io::stdout().lock();
+                for value in &values {
+                    writeln!(stdout, "{value}")?;
+                }
+            }
+            if missing {
+                return Err(MissingConfigKey.into());
+            }
             Ok(())
         }
     };
@@ -547,40 +497,30 @@ fn handle_config_command(
     Ok(())
 }
 
-fn config_mutation_report(action: &ConfigAction) -> Option<report::ConfigMutationReport> {
+fn config_mutation_report(
+    action: &ConfigAction,
+    global: bool,
+) -> Option<report::ConfigMutationReport> {
     let (name, target, value) = match action {
-        ConfigAction::List => return None,
+        ConfigAction::List | ConfigAction::Get { .. } => return None,
         ConfigAction::Set { key, value } => ("set", key.as_str(), Some(value.clone())),
-        ConfigAction::AddProtected { pattern } => ("add-protected", pattern.as_str(), None),
-        ConfigAction::RemoveProtected { pattern } => ("remove-protected", pattern.as_str(), None),
-        ConfigAction::AddIgnore { pattern } => ("add-ignore", pattern.as_str(), None),
-        ConfigAction::RemoveIgnore { pattern } => ("remove-ignore", pattern.as_str(), None),
-        ConfigAction::AddRemote { name } => ("add-remote", name.as_str(), None),
-        ConfigAction::RemoveRemote { name } => ("remove-remote", name.as_str(), None),
-        ConfigAction::AddForgeRepo { repository } => ("add-forge-repo", repository.as_str(), None),
-        ConfigAction::RemoveForgeRepo { repository } => {
-            ("remove-forge-repo", repository.as_str(), None)
-        }
-        ConfigAction::Protect { branch } => ("protect", branch.as_str(), None),
-        ConfigAction::Unprotect { branch } => ("unprotect", branch.as_str(), None),
-        ConfigAction::Ignore { branch } => ("ignore", branch.as_str(), None),
-        ConfigAction::Unignore { branch } => ("unignore", branch.as_str(), None),
+        ConfigAction::Add { key, value } => ("add", key.as_str(), Some(value.clone())),
+        ConfigAction::Remove { key, value } => ("remove", key.as_str(), Some(value.clone())),
+        ConfigAction::Unset { key } => ("unset", key.as_str(), None),
     };
     Some(report::ConfigMutationReport {
         status: report::Status::Success,
+        scope: if global { "global" } else { "local" },
         action: name,
-        target: target.into(),
+        target: config::normalize_key(target).unwrap_or_else(|_| target.into()),
         value,
     })
 }
 
-/// `config list --json`: the same data as the text listing, structured.
-///
-/// Unlike the text output, an unconfigured repository is not an error: the
-/// document simply reports `configured: false` with empty values.
-fn list_config_json(git: &git::Git, no_color: bool) -> Result<()> {
-    let cfg = config::Config::try_load(git)?;
-    let report = report::ConfigReport {
+/// Collect one scoped snapshot shared by text and JSON configuration summaries.
+fn load_config_report(git: &git::Git, scope: git::ConfigReadScope) -> Result<report::ConfigReport> {
+    let cfg = config::Config::try_load_scoped(git, scope)?;
+    Ok(report::ConfigReport {
         configured: cfg.is_some(),
         protected: cfg
             .as_ref()
@@ -591,8 +531,8 @@ fn list_config_json(git: &git::Git, no_color: bool) -> Result<()> {
         no_remote: cfg.as_ref().and_then(|c| c.no_remote),
         ignore_locks: cfg.as_ref().and_then(|c| c.ignore_locks),
         check_busy: cfg.as_ref().and_then(|c| c.check_busy),
-        branch_protected: git.branch_protected_list()?,
-        branch_ignored: git.branch_ignored_list()?,
+        branch_protected: git.branch_flag_list_scoped("wipe-protected", scope)?,
+        branch_ignored: git.branch_flag_list_scoped("wipe-ignored", scope)?,
         effort: cfg.as_ref().and_then(|c| c.effort),
         min_age: cfg.as_ref().and_then(|c| c.min_age),
         min_size: cfg.as_ref().and_then(|c| c.min_size),
@@ -600,8 +540,7 @@ fn list_config_json(git: &git::Git, no_color: bool) -> Result<()> {
         worktrunk: cfg.as_ref().and_then(|c| c.worktrunk),
         forge: cfg.as_ref().and_then(|c| c.forge),
         forge_repos: cfg.as_ref().and_then(|c| c.forge_repos.clone()),
-    };
-    report::print_json(&report, no_color)
+    })
 }
 
 /// `git wipe status`: a read-only inventory, never a setup wizard.
@@ -855,12 +794,7 @@ mod tests {
                 ),
             ] {
                 let mut cli = Cli::parse_from(&args);
-                cli.resolve_busy_flag_order(
-                    &args
-                        .iter()
-                        .map(std::ffi::OsString::from)
-                        .collect::<Vec<_>>(),
-                );
+                cli.resolve_analysis_args();
                 assert_eq!(resolve_check_busy(&cli, &cfg), expected, "{args:?}");
             }
         }
@@ -1064,7 +998,9 @@ mod tests {
     #[test]
     fn list_config_json_reports_an_unconfigured_repository() -> Result<()> {
         let (_dir, git) = test_helpers::init_repo()?;
-        list_config_json(&git, false)
+        let report = load_config_report(&git, git::ConfigReadScope::Effective)?;
+        assert!(!report.configured);
+        Ok(())
     }
 
     #[test]
@@ -1076,7 +1012,11 @@ mod tests {
             ..config::Config::default()
         }
         .save(&git)?;
-        list_config_json(&git, false)
+        let report = load_config_report(&git, git::ConfigReadScope::Effective)?;
+        assert!(report.configured);
+        assert_eq!(report.protected, ["main"]);
+        assert_eq!(report.effort, Some(branches::Effort::Quick));
+        Ok(())
     }
 
     #[test]
@@ -1171,7 +1111,9 @@ mod tests {
                 vec!["git-wipe", "status", "--no-ignore-locks"],
                 vec!["git-wipe", "--no-ignore-locks", "status"],
             ] {
-                assert!(!resolve_ignore_locks(&Cli::parse_from(args), &cfg));
+                let mut cli = Cli::parse_from(args);
+                cli.resolve_analysis_args();
+                assert!(!resolve_ignore_locks(&cli, &cfg));
             }
         }
     }

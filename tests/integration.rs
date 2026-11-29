@@ -556,18 +556,18 @@ fn successful_config_mutations_emit_exactly_one_json_acknowledgement() {
     let dir = init_repo();
     for args in [
         vec!["set", "worktrunk", "false"],
-        vec!["add-protected", "release/*"],
-        vec!["remove-protected", "release/*"],
-        vec!["add-ignore", "wip/*"],
-        vec!["remove-ignore", "wip/*"],
-        vec!["add-remote", "origin"],
-        vec!["remove-remote", "origin"],
-        vec!["add-forge-repo", "origin"],
-        vec!["remove-forge-repo", "origin"],
-        vec!["protect", "feature"],
-        vec!["unprotect", "feature"],
-        vec!["ignore", "feature"],
-        vec!["unignore", "feature"],
+        vec!["add", "protected", "release/*"],
+        vec!["remove", "protected", "release/*"],
+        vec!["add", "ignore", "wip/*"],
+        vec!["remove", "ignore", "wip/*"],
+        vec!["add", "remote", "origin"],
+        vec!["remove", "remote", "origin"],
+        vec!["add", "forgerepo", "origin"],
+        vec!["remove", "forgerepo", "origin"],
+        vec!["set", "branch.feature.wipe-protected", "true"],
+        vec!["unset", "branch.feature.wipe-protected"],
+        vec!["set", "branch.feature.wipe-ignored", "true"],
+        vec!["unset", "branch.feature.wipe-ignored"],
     ] {
         let output = Command::cargo_bin("git-wipe")
             .unwrap()
@@ -582,7 +582,12 @@ fn successful_config_mutations_emit_exactly_one_json_acknowledgement() {
         let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(value["status"], "success");
         assert_eq!(value["action"], args[0]);
-        assert_eq!(value["target"], args[1]);
+        let target = if args[1].starts_with("branch.") {
+            args[1].to_string()
+        } else {
+            format!("wipe.{}", args[1])
+        };
+        assert_eq!(value["target"], target);
         assert!(output.stderr.is_empty());
     }
 }
@@ -613,7 +618,7 @@ fn fatal_json_responses_preserve_the_command_schema_and_explicit_settings() {
     assert!(cleanup["min_age"].is_null());
     let config = read(&["config", "set", "worktrunk", "false", "--json"]);
     assert_eq!(config["action"], "set");
-    assert_eq!(config["target"], "worktrunk");
+    assert_eq!(config["target"], "wipe.worktrunk");
     assert!(config.get("local").is_none());
 }
 
@@ -686,7 +691,7 @@ fn removing_local_config_does_not_copy_or_claim_to_remove_inherited_values() {
     cmd.current_dir(dir.path())
         .env("GIT_CONFIG_GLOBAL", &global)
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .args(["config", "remove-protected", "release/*"])
+        .args(["config", "remove", "protected", "release/*"])
         .assert()
         .success();
     let local = StdCommand::new("git")
@@ -702,7 +707,7 @@ fn removing_local_config_does_not_copy_or_claim_to_remove_inherited_values() {
     cmd.current_dir(dir.path())
         .env("GIT_CONFIG_GLOBAL", &global)
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .args(["config", "remove-protected", "main"])
+        .args(["config", "remove", "protected", "main"])
         .assert()
         .failure()
         .stderr(predicate::str::contains("inherited"));
@@ -734,6 +739,42 @@ fn config_list_shows_values() {
         .stderr(predicate::str::contains("protected:"))
         .stderr(predicate::str::contains("main"))
         .stderr(predicate::str::contains("(all)"));
+}
+
+#[test]
+fn config_summary_is_flush_left_headerless_and_uses_terminal_colors_only() {
+    let dir = init_repo();
+    configure(&dir);
+    let output = Command::cargo_bin("git-wipe")
+        .unwrap()
+        .args(["config", "list"])
+        .current_dir(dir.path())
+        .assert()
+        .success()
+        .stdout("")
+        .get_output()
+        .clone();
+    let text = String::from_utf8(output.stderr).unwrap();
+    assert!(text.starts_with("protected:"), "{text}");
+    assert!(!text.contains("Current configuration"));
+    assert!(!text.contains('\x1b'));
+    assert!(
+        text.lines()
+            .all(|line| !line.starts_with(char::is_whitespace))
+    );
+    #[cfg(unix)]
+    for (env, colored) in [(vec![], true), (vec![("NO_COLOR", "1")], false)] {
+        let (success, output) = output_in_terminal(dir.path(), &["config", "list"], &env);
+        assert!(success, "{output}");
+        assert_eq!(output.contains('\x1b'), colored, "{output:?}");
+    }
+    #[cfg(unix)]
+    {
+        let (success, output) =
+            output_in_terminal(dir.path(), &["config", "list", "--no-color"], &[]);
+        assert!(success, "{output}");
+        assert!(!output.contains('\x1b'), "{output:?}");
+    }
 }
 
 #[test]
@@ -825,18 +866,16 @@ fn config_add_and_remove_protected() {
     // Add a protected pattern
     Command::cargo_bin("git-wipe")
         .unwrap()
-        .args(["config", "add-protected", "release/*"])
+        .args(["config", "add", "protected", "release/*"])
         .current_dir(p)
         .assert()
         .success()
-        .stderr(predicate::str::contains(
-            "Added protected pattern: release/*",
-        ));
+        .stderr(predicate::str::contains("Added wipe.protected = release/*"));
 
     // Add another
     Command::cargo_bin("git-wipe")
         .unwrap()
-        .args(["config", "add-protected", "main"])
+        .args(["config", "add", "protected", "main"])
         .current_dir(p)
         .assert()
         .success();
@@ -854,12 +893,12 @@ fn config_add_and_remove_protected() {
     // Remove one
     Command::cargo_bin("git-wipe")
         .unwrap()
-        .args(["config", "remove-protected", "release/*"])
+        .args(["config", "remove", "protected", "release/*"])
         .current_dir(p)
         .assert()
         .success()
         .stderr(predicate::str::contains(
-            "Removed protected pattern: release/*",
+            "Removed wipe.protected = release/*",
         ));
 
     // Verify only main remains
@@ -879,15 +918,15 @@ fn config_add_and_remove_remote() {
     // Add remotes
     Command::cargo_bin("git-wipe")
         .unwrap()
-        .args(["config", "add-remote", "origin"])
+        .args(["config", "add", "remote", "origin"])
         .current_dir(p)
         .assert()
         .success()
-        .stderr(predicate::str::contains("Added remote: origin"));
+        .stderr(predicate::str::contains("Added wipe.remote = origin"));
 
     Command::cargo_bin("git-wipe")
         .unwrap()
-        .args(["config", "add-remote", "upstream"])
+        .args(["config", "add", "remote", "upstream"])
         .current_dir(p)
         .assert()
         .success();
@@ -895,11 +934,11 @@ fn config_add_and_remove_remote() {
     // Remove one
     Command::cargo_bin("git-wipe")
         .unwrap()
-        .args(["config", "remove-remote", "upstream"])
+        .args(["config", "remove", "remote", "upstream"])
         .current_dir(p)
         .assert()
         .success()
-        .stderr(predicate::str::contains("Removed remote: upstream"));
+        .stderr(predicate::str::contains("Removed wipe.remote = upstream"));
 
     // Verify only origin remains
     let output = StdCommand::new("git")
@@ -1012,12 +1051,12 @@ fn config_protect_and_unprotect() {
     // Protect a branch
     Command::cargo_bin("git-wipe")
         .unwrap()
-        .args(["config", "protect", "develop"])
+        .args(["config", "set", "branch.develop.wipe-protected", "true"])
         .current_dir(p)
         .assert()
         .success()
         .stderr(predicate::str::contains(
-            "Branch 'develop' marked as protected",
+            "Set branch.develop.wipe-protected = true",
         ));
 
     // Verify with git config
@@ -1031,12 +1070,12 @@ fn config_protect_and_unprotect() {
     // Unprotect
     Command::cargo_bin("git-wipe")
         .unwrap()
-        .args(["config", "unprotect", "develop"])
+        .args(["config", "unset", "branch.develop.wipe-protected"])
         .current_dir(p)
         .assert()
         .success()
         .stderr(predicate::str::contains(
-            "Branch 'develop' is no longer protected",
+            "Unset branch.develop.wipe-protected",
         ));
 
     // Verify key is removed
@@ -1114,14 +1153,14 @@ fn config_set_from_linked_worktree_visible_in_main() {
     // Run config commands from the linked worktree
     Command::cargo_bin("git-wipe")
         .unwrap()
-        .args(["config", "add-protected", "main"])
+        .args(["config", "add", "protected", "main"])
         .current_dir(&wt_path)
         .assert()
         .success();
 
     Command::cargo_bin("git-wipe")
         .unwrap()
-        .args(["config", "add-protected", "release/*"])
+        .args(["config", "add", "protected", "release/*"])
         .current_dir(&wt_path)
         .assert()
         .success();
@@ -1151,7 +1190,7 @@ fn config_protect_from_linked_worktree_visible_in_main() {
     // Protect a branch from the linked worktree
     Command::cargo_bin("git-wipe")
         .unwrap()
-        .args(["config", "protect", "develop"])
+        .args(["config", "set", "branch.develop.wipe-protected", "true"])
         .current_dir(&wt_path)
         .assert()
         .success();
@@ -1623,9 +1662,9 @@ fn invalid_remote_deletion_overrides_fail_before_fetching_or_deleting_local_bran
 }
 
 #[test]
-fn global_no_remote_is_inherited_and_explicit_remote_configuration_enables_deletion_locally() {
+fn configuring_remotes_preserves_an_inherited_disable_until_explicitly_enabled() {
     for args in [
-        vec!["config", "add-remote", "origin"],
+        vec!["config", "add", "remote", "origin"],
         vec!["config", "set", "ReMoTe", "origin"],
     ] {
         let dir = init_repo();
@@ -1661,6 +1700,10 @@ fn global_no_remote_is_inherited_and_explicit_remote_configuration_enables_delet
         .unwrap();
         assert_eq!(preview["remotes_skipped"], true);
         run(&args);
+        let report: serde_json::Value =
+            serde_json::from_slice(&run(&["config", "list", "--json"])).unwrap();
+        assert_eq!(report["no_remote"], true);
+        run(&["config", "set", "noremote", "false"]);
         assert_eq!(
             remote_policy_git(dir.path(), &["config", "--local", "--get", "wipe.noremote"]),
             "false\n"
@@ -3139,7 +3182,7 @@ fn per_branch_ignore_flag_survives_clean() {
 
     Command::cargo_bin("git-wipe")
         .unwrap()
-        .args(["config", "ignore", "feature/done"])
+        .args(["config", "set", "branch.feature/done.wipe-ignored", "true"])
         .current_dir(dir.path())
         .assert()
         .success();
@@ -3161,11 +3204,11 @@ fn config_add_ignore_and_list() {
 
     Command::cargo_bin("git-wipe")
         .unwrap()
-        .args(["config", "add-ignore", "wip/*"])
+        .args(["config", "add", "ignore", "wip/*"])
         .current_dir(dir.path())
         .assert()
         .success()
-        .stderr(predicate::str::contains("Added ignore pattern: wip/*"));
+        .stderr(predicate::str::contains("Added wipe.ignore = wip/*"));
 
     Command::cargo_bin("git-wipe")
         .unwrap()
@@ -3178,11 +3221,11 @@ fn config_add_ignore_and_list() {
 
     Command::cargo_bin("git-wipe")
         .unwrap()
-        .args(["config", "remove-ignore", "wip/*"])
+        .args(["config", "remove", "ignore", "wip/*"])
         .current_dir(dir.path())
         .assert()
         .success()
-        .stderr(predicate::str::contains("Removed ignore pattern: wip/*"));
+        .stderr(predicate::str::contains("Removed wipe.ignore = wip/*"));
 
     Command::cargo_bin("git-wipe")
         .unwrap()
@@ -3201,11 +3244,13 @@ fn config_ignore_and_unignore_individual_branch() {
 
     Command::cargo_bin("git-wipe")
         .unwrap()
-        .args(["config", "ignore", "feature/done"])
+        .args(["config", "set", "branch.feature/done.wipe-ignored", "true"])
         .current_dir(dir.path())
         .assert()
         .success()
-        .stderr(predicate::str::contains("is now ignored"));
+        .stderr(predicate::str::contains(
+            "Set branch.feature/done.wipe-ignored = true",
+        ));
 
     Command::cargo_bin("git-wipe")
         .unwrap()
@@ -3217,11 +3262,13 @@ fn config_ignore_and_unignore_individual_branch() {
 
     Command::cargo_bin("git-wipe")
         .unwrap()
-        .args(["config", "unignore", "feature/done"])
+        .args(["config", "unset", "branch.feature/done.wipe-ignored"])
         .current_dir(dir.path())
         .assert()
         .success()
-        .stderr(predicate::str::contains("no longer ignored"));
+        .stderr(predicate::str::contains(
+            "Unset branch.feature/done.wipe-ignored",
+        ));
 
     Command::cargo_bin("git-wipe")
         .unwrap()
@@ -3249,7 +3296,7 @@ fn config_remove_ignore_keeps_the_other_patterns() {
     for pattern in ["wip/*", "scratch", "tmp/*"] {
         Command::cargo_bin("git-wipe")
             .unwrap()
-            .args(["config", "add-ignore", pattern])
+            .args(["config", "add", "ignore", pattern])
             .current_dir(dir.path())
             .assert()
             .success();
@@ -3257,7 +3304,7 @@ fn config_remove_ignore_keeps_the_other_patterns() {
 
     Command::cargo_bin("git-wipe")
         .unwrap()
-        .args(["config", "remove-ignore", "scratch"])
+        .args(["config", "remove", "ignore", "scratch"])
         .current_dir(dir.path())
         .assert()
         .success();
@@ -3274,7 +3321,7 @@ fn config_remove_ignore_keeps_the_other_patterns() {
     assert_eq!(
         patterns,
         vec!["wip/*".to_string(), "tmp/*".to_string()],
-        "remove-ignore must preserve the remaining patterns and their order"
+        "remove ignore must preserve the remaining patterns and their order"
     );
 }
 
@@ -3285,7 +3332,7 @@ fn config_list_renders_empty_sections_as_none() {
     // A config section that exists but holds no protected pattern.
     Command::cargo_bin("git-wipe")
         .unwrap()
-        .args(["config", "add-ignore", "wip/*"])
+        .args(["config", "add", "ignore", "wip/*"])
         .current_dir(dir.path())
         .assert()
         .success();

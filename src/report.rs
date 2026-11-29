@@ -351,6 +351,7 @@ impl Report {
 #[derive(Debug, Serialize)]
 pub struct ConfigMutationReport {
     pub status: Status,
+    pub scope: &'static str,
     pub action: &'static str,
     pub target: String,
     pub value: Option<String>,
