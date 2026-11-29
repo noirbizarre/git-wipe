@@ -316,7 +316,7 @@ that has never been configured is an error rather than a setup wizard (run
 | `fetch` | Phase 1: per-remote fetch/prune outcome, with `skipped` set under `--no-fetch` |
 | `pull` | Phase 2: per-branch fast-forward outcome, with `skipped` set under `--no-pull` |
 | `local` | Phase 3: `merged`/`gone` candidates (`pr_merged` and `pr_closed` list the forge-confirmed subsets), plus per-branch and per-worktree outcomes; `skipped` is set under `--remote-only` |
-| `remotes_skipped` | Whether `--local-only` skipped phase 4 |
+| `remotes_skipped` | Whether `--local-only` or the configured no-remote preference skipped phase 4 |
 | `remotes` | Phase 4: cleanup candidates (and the `pr_merged`/`pr_closed` subsets) and deletion outcome per remote |
 | `warnings` | Non-fatal messages surfaced during the run |
 | `errors` | Failed operations, each with `action`, `target`, `kind` (`network`, `auth`, `other`) and `message` |
@@ -452,7 +452,8 @@ to the repository-local `.git/config`:
 |-----|------|-------------|
 | `protected` | multi-value | Glob patterns for branches that should never be deleted |
 | `ignore` | multi-value | Glob patterns for branches git-wipe ignores entirely |
-| `remote` | multi-value | Remotes to delete branches from (omit for all remotes) |
+| `remote` | multi-value | Remotes to fetch and, unless disabled, delete branches from (omit for all remotes) |
+| `noRemote` | bool | Disable remote-deletion proposals without disabling fetching or local cleanup. Defaults to `false`; repeatable `--remote <NAME>` overrides it for one run |
 | `forgeRepo` | multi-value | Remote names or repository URLs to query for merged or closed requests. Omit to infer from protected branches' tracking remotes; repeat `--forge-repo` to override the list |
 | `worktrunk` | bool (`true`/`false`, `yes`/`no`, `on`/`off`, `1`/`0`) | Enable/disable [worktrunk](https://worktrunk.dev) for worktree removal. When omitted, auto-detects (see below) |
 | `effort` | `1`-`3` | How thorough merge detection should be. Defaults to `2`; `--effort` overrides it |
@@ -460,6 +461,42 @@ to the repository-local `.git/config`:
 | `minsize` | size | Minimum on-disk size a worktree must have before it may be removed, e.g. `512B`, `100K`, `100M`, `2G`. Defaults to `0B` (no guard); `--min-size` overrides it |
 | `jobs` | integer >= 1 | How many read-only git probes analysis may run at once. Defaults to the CPU count; `--jobs` overrides it, `--verbose` forces `1` |
 | `forge` | `true`, `false` or a forge name | Ask the forge about merged or closed pull/merge requests before trying git (see [Forge detection](#forge-detection)). `true` (also `on`, `yes`, `1`, `auto`) identifies the forge from each remote URL; `false` (also `off`, `no`, `0`) disables it; `github`, `gitlab`, `gitea`, `forgejo` (or its alias `codeberg`) forces a kind for self-hosted instances whose host name does not give it away. Off when omitted; `--forge` enables it and `--no-forge` disables it |
+
+### Remote deletion preferences
+
+Remote selection authorizes deleting branches **on the remote repositories**, not just local remote-tracking refs.
+Selecting no remotes during setup stores `wipe.noRemote=true`, so remote deletion is never proposed.
+Setup without any available remotes also disables remote deletion, including for remotes added later.
+
+```sh
+# Disable remote deletion globally
+git config --global wipe.noRemote true
+
+# Disable or enable it for this repository
+git wipe config set noRemote true
+git wipe config set noRemote false
+
+# Override the preference for one run, still cleaning local branches and worktrees
+git wipe --remote origin
+git wipe --remote origin --remote upstream
+
+# Only delete remote branches for this run
+git wipe --remote-only --remote origin
+```
+
+`--remote` replaces the deletion destinations for that run, even when `wipe.remote` is configured.
+It does not change fetching: fetch/prune still uses `wipe.remote`, or all remotes when it is absent.
+`--local-only` conflicts with `--remote`. With remote deletion disabled, `--remote-only` requires an explicit
+`--remote <NAME>`; it does not implicitly enable deletion on all remotes.
+
+Choosing remotes in setup, `config add-remote`, and `config set remote` explicitly enable remote deletion locally,
+overriding a global disable. Removing entries from the remote list does not disable deletion; use `noRemote true`.
+Existing configurations without `noRemote` keep their previous deletion behavior.
+
+Any inherited `[wipe]` setting counts as configuration and bypasses first-run setup.
+Setting only global `noRemote` does not configure protected branches: run `git wipe setup` in each repository
+to choose protection and deletion preferences. Multi-value remote settings accumulate across Git config scopes;
+`--remote` replaces the whole deletion list for a single invocation.
 
 When `worktrunk` is unset, git-wipe enables it only if the repository has a
 `[worktrunk]` config section **and** `wt` is on `$PATH`; it then asks once per
@@ -640,7 +677,8 @@ setup wizard runs automatically:
 1. Auto-detects local branches and pre-selects well-known ones (`main`, `master`, `develop`, `development`)
 2. Asks for additional protected patterns (e.g. `release/*`)
 3. Asks for branch patterns to ignore entirely (e.g. `wip/*`)
-4. Lists available remotes and asks which ones to operate on
+4. Lists available remotes and asks which remote repositories to delete branches from; selecting none disables
+   remote deletion while keeping fetching and local cleanup
 5. If [worktrunk](https://worktrunk.dev) (`wt`) is detected on `$PATH`, asks whether to use it for worktree removal
 6. If a remote points at a known forge (GitHub, GitLab, Gitea or Forgejo, recognised from its URL alone, with no
    network access), asks whether to enable [forge detection](#forge-detection). With remotes on different forges,
@@ -824,7 +862,8 @@ CLI flags:
    pushed yet is still live on the remote and is not offered for deletion
    there. Which branches are protected or ignored is still read from your local
    configuration.
-   Skipped with `--local-only`.
+   Skipped with `--local-only` or `wipe.noRemote=true`. Repeat `--remote <NAME>` to override the configured
+   deletion destinations and enable remote deletion for that invocation.
 
 `git wipe status` reuses the phase-3 detection alone, and skips phases 1, 2 and
 4 entirely — that is what makes it read-only.
@@ -883,7 +922,7 @@ flowchart TD
     DeleteLocal --> RemoteCheck
     LocalCheck -- Yes --> RemoteCheck
 
-    RemoteCheck{--local-only?}
+    RemoteCheck{Remote deletion disabled?}
     RemoteCheck -- No --> FindRemote["For each remote:\nfind merged remote branches\n(same strategies, vs remote/target)"]
     FindRemote --> SelectRemote[User selects branches]
     SelectRemote --> DeleteRemote[Delete remote branches\ngit push --delete --force-with-lease]

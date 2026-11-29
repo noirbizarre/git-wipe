@@ -305,6 +305,14 @@ fn handle_config_command(
                             None => "(all)".to_string(),
                         },
                     );
+                    ui.field(
+                        "remote deletion",
+                        if cfg.no_remote == Some(true) {
+                            "disabled"
+                        } else {
+                            "enabled"
+                        },
+                    );
 
                     let branch_protected = git.branch_protected_list()?;
                     ui.field(
@@ -405,6 +413,10 @@ fn handle_config_command(
             } else {
                 git.config_set(&full_key, &value)?;
             }
+            if key.eq_ignore_ascii_case("remote") {
+                // An explicit destination must override an inherited disable locally.
+                git.config_set("wipe.noRemote", "false")?;
+            }
             ui.success(&format!("Set {key} = {value}"));
             Ok(())
         }
@@ -447,6 +459,7 @@ fn handle_config_command(
 
         ConfigAction::AddRemote { name } => {
             git.config_add(&format!("{}.remote", config::SECTION), &name)?;
+            git.config_set("wipe.noRemote", "false")?;
             ui.success(&format!("Added remote: {}", console::style(&name).cyan()));
             Ok(())
         }
@@ -554,6 +567,7 @@ fn list_config_json(git: &git::Git, no_color: bool) -> Result<()> {
             .unwrap_or_default(),
         ignore: cfg.as_ref().map(|c| c.ignore.clone()).unwrap_or_default(),
         remotes: cfg.as_ref().and_then(|c| c.remotes.clone()),
+        no_remote: cfg.as_ref().and_then(|c| c.no_remote),
         branch_protected: git.branch_protected_list()?,
         branch_ignored: git.branch_ignored_list()?,
         effort: cfg.as_ref().and_then(|c| c.effort),
@@ -644,6 +658,7 @@ fn handle_clean(git: &git::Git, ui: &ui::Ui, cli: &Cli) -> Result<()> {
         no_pull: cli.no_pull,
         local_only: cli.local_only,
         remote_only: cli.remote_only,
+        remotes: cli.remotes.clone(),
         no_worktrees: cli.no_worktrees,
         delete_gone: cli.delete_gone,
         use_worktrunk,

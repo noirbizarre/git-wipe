@@ -46,7 +46,7 @@ fn parse_jobs(input: &str) -> Result<u32> {
     Ok(jobs)
 }
 
-/// Parse a `wipe.worktrunk` value with git's own boolean spellings.
+/// Parse a configuration value with git's own boolean spellings.
 fn parse_bool(input: &str) -> Result<bool> {
     crate::git::parse_git_bool(input).with_context(|| {
         format!("'{input}' is not a boolean (use true/false, yes/no, on/off or 1/0)")
@@ -74,7 +74,7 @@ pub fn validate_value(key: &str, value: &str) -> Result<()> {
                 );
             }
         }
-        "worktrunk" => {
+        "worktrunk" | "noremote" => {
             parse_bool(value)?;
         }
         "effort" => {
@@ -94,7 +94,7 @@ pub fn validate_value(key: &str, value: &str) -> Result<()> {
         }
         _ => anyhow::bail!(
             "unknown key '{key}', expected one of: protected, ignore, remote, worktrunk, \
-             effort, minage, minsize, jobs, forge, forgeRepo"
+             noRemote, effort, minage, minsize, jobs, forge, forgeRepo"
         ),
     }
     Ok(())
@@ -111,6 +111,9 @@ pub struct Config {
     /// Remotes to consider for remote branch deletion.
     /// `None` means *all* remotes.
     pub remotes: Option<Vec<String>>,
+    /// Disable remote deletion without changing fetch selection.
+    /// Explicit false can override an inherited global true.
+    pub no_remote: Option<bool>,
     /// Whether to use worktrunk (wt) for worktree removal.
     /// `None` means auto-detect from worktrunk config presence.
     pub worktrunk: Option<bool>,
@@ -146,6 +149,7 @@ impl Default for Config {
             protected: vec!["main".to_string(), "master".to_string()],
             ignore: Vec::new(),
             remotes: None,
+            no_remote: None,
             worktrunk: None,
             effort: None,
             min_age: None,
@@ -175,6 +179,10 @@ impl Config {
             let vals = git.config_get_all(&format!("{SECTION}.remote"))?;
             if vals.is_empty() { None } else { Some(vals) }
         };
+
+        let no_remote = git
+            .config_get_bool(&format!("{SECTION}.noRemote"))
+            .with_context(|| format!("invalid {SECTION}.noRemote in git config"))?;
 
         let worktrunk = git
             .config_get(&format!("{SECTION}.worktrunk"))?
@@ -219,6 +227,7 @@ impl Config {
             protected,
             ignore,
             remotes,
+            no_remote,
             worktrunk,
             effort,
             min_age,
@@ -255,6 +264,15 @@ impl Config {
             for remote in remotes {
                 git.config_add(&format!("{SECTION}.remote"), remote)?;
             }
+        }
+
+        // Persist false as well: unsetting it would expose a global disable again.
+        match self.no_remote {
+            Some(value) => git.config_set(
+                &format!("{SECTION}.noRemote"),
+                if value { "true" } else { "false" },
+            )?,
+            None => git.config_unset_all(&format!("{SECTION}.noRemote"))?,
         }
 
         // Worktrunk integration (optional)
@@ -410,11 +428,12 @@ impl Config {
         // ── Remotes ──────────────────────────────────────────────────
 
         let available_remotes = git.remotes()?;
-        let remotes = if available_remotes.is_empty() {
-            ui.muted("No remotes configured.");
-            None
+        let (remotes, no_remote) = if available_remotes.is_empty() {
+            ui.muted("No remotes configured. Remote deletion will remain disabled until enabled explicitly.");
+            (None, Some(true))
         } else {
             let defaults = remote_defaults(&available_remotes, existing.as_ref());
+            ui.muted("Selected remotes allow deleting branches on the remote repositories, not just local remote-tracking refs. Select none to disable remote deletion; fetching and local cleanup still run.");
             let selected = ui.multi_select(
                 "Which remotes should merged branches be deleted from?",
                 &available_remotes,
@@ -423,7 +442,11 @@ impl Config {
                 &[],
                 false,
             )?;
-            resolve_remotes(selected, &available_remotes, existing.as_ref())
+            let no_remote = Some(selected.is_empty());
+            (
+                resolve_remotes(selected, &available_remotes, existing.as_ref()),
+                no_remote,
+            )
         };
 
         // ── Worktrunk integration ────────────────────────────────────
@@ -450,6 +473,7 @@ impl Config {
             protected,
             ignore,
             remotes,
+            no_remote,
             worktrunk,
             effort: existing.as_ref().and_then(|c| c.effort),
             min_age: existing.as_ref().and_then(|c| c.min_age),
@@ -561,6 +585,7 @@ fn protected_defaults(
 fn remote_defaults(available: &[String], existing: Option<&Config>) -> Vec<bool> {
     match existing {
         None => available.iter().map(|r| r == "origin").collect(),
+        Some(config) if config.no_remote == Some(true) => vec![false; available.len()],
         Some(config) => match &config.remotes {
             None => vec![true; available.len()],
             Some(list) => available.iter().map(|r| list.contains(r)).collect(),
@@ -570,9 +595,8 @@ fn remote_defaults(available: &[String], existing: Option<&Config>) -> Vec<bool>
 
 /// Turn the remotes selection into the stored setting.
 ///
-/// Nothing selected means all remotes. So does selecting every remote when the
-/// setting already was "all remotes", so a re-run keeps covering remotes added
-/// later.
+/// An empty selection is disabled separately by `no_remote`. Preserve an enabled
+/// "all remotes" setting on reconfiguration so it still covers remotes added later.
 fn resolve_remotes(
     selected: Vec<String>,
     available: &[String],
@@ -581,7 +605,7 @@ fn resolve_remotes(
     if selected.is_empty() {
         return None;
     }
-    let was_all = existing.is_some_and(|c| c.remotes.is_none());
+    let was_all = existing.is_some_and(|c| c.remotes.is_none() && c.no_remote != Some(true));
     if was_all && available.iter().all(|r| selected.contains(r)) {
         return None;
     }
@@ -642,6 +666,7 @@ mod tests {
         let path = dir.path().join(".git/config");
         let before = std::fs::read(&path)?;
         let cfg = Config {
+            no_remote: Some(true),
             protected: vec!["release/*".into()],
             ..Config::default()
         };
@@ -650,6 +675,7 @@ mod tests {
         assert_eq!(cfg.protected, ["release/*"]);
         cfg.finish_setup(&git, &Ui::new(), true)?;
         assert_eq!(Config::try_load(&git)?.unwrap().protected, cfg.protected);
+        assert_eq!(Config::try_load(&git)?.unwrap().no_remote, Some(true));
         Ok(())
     }
 
@@ -724,6 +750,7 @@ mod tests {
             protected: vec!["main".to_string(), "release/*".to_string()],
             ignore: Vec::new(),
             remotes: Some(vec!["origin".to_string()]),
+            no_remote: None,
             worktrunk: None,
             effort: None,
             min_age: None,
@@ -749,6 +776,7 @@ mod tests {
             protected: vec!["main".to_string()],
             ignore: Vec::new(),
             remotes: None,
+            no_remote: None,
             worktrunk: None,
             effort: None,
             min_age: None,
@@ -797,6 +825,7 @@ mod tests {
             protected: vec!["main".to_string()],
             ignore: vec!["wip/*".to_string(), "scratch".to_string()],
             remotes: None,
+            no_remote: None,
             worktrunk: None,
             effort: None,
             min_age: None,
@@ -820,6 +849,7 @@ mod tests {
             protected: vec!["main".to_string()],
             ignore: Vec::new(),
             remotes: None,
+            no_remote: None,
             worktrunk: None,
             effort: None,
             min_age: None,
@@ -843,6 +873,7 @@ mod tests {
             protected: vec!["main".to_string()],
             ignore: vec!["wip/*".to_string()],
             remotes: None,
+            no_remote: None,
             worktrunk: None,
             effort: None,
             min_age: None,
@@ -857,6 +888,7 @@ mod tests {
             protected: vec!["main".to_string()],
             ignore: Vec::new(),
             remotes: None,
+            no_remote: None,
             worktrunk: None,
             effort: None,
             min_age: None,
@@ -880,6 +912,7 @@ mod tests {
             protected: vec!["main".to_string()],
             ignore: Vec::new(),
             remotes: Some(vec!["origin".to_string()]),
+            no_remote: None,
             worktrunk: Some(true),
             effort: None,
             min_age: None,
@@ -894,6 +927,7 @@ mod tests {
             protected: vec!["develop".to_string(), "release/*".to_string()],
             ignore: Vec::new(),
             remotes: Some(vec!["upstream".to_string()]),
+            no_remote: None,
             worktrunk: Some(false),
             effort: None,
             min_age: None,
@@ -1037,6 +1071,7 @@ mod tests {
             protected: vec!["main".to_string()],
             ignore: Vec::new(),
             remotes: None,
+            no_remote: None,
             worktrunk: Some(true),
             effort: None,
             min_age: None,
@@ -1055,6 +1090,7 @@ mod tests {
             protected: vec!["main".to_string()],
             ignore: Vec::new(),
             remotes: None,
+            no_remote: None,
             worktrunk: Some(false),
             effort: None,
             min_age: None,
@@ -1073,6 +1109,7 @@ mod tests {
             protected: vec!["main".to_string()],
             ignore: Vec::new(),
             remotes: None,
+            no_remote: None,
             worktrunk: None,
             effort: None,
             min_age: None,
@@ -1096,6 +1133,7 @@ mod tests {
             protected: vec!["main".to_string()],
             ignore: Vec::new(),
             remotes: None,
+            no_remote: None,
             worktrunk: None,
             effort: None,
             min_age: None,
@@ -1282,7 +1320,7 @@ mod tests {
             resolve_remotes(available.clone(), &available, None),
             Some(available.clone())
         );
-        // Nothing selected means all.
+        // Empty answers have no list; the wizard persists no_remote separately.
         assert_eq!(resolve_remotes(Vec::new(), &available, None), None);
     }
 
@@ -1297,6 +1335,47 @@ mod tests {
             resolve_remotes(available.clone(), &available, Some(&config)),
             Some(strings(&["upstream", "origin"]))
         );
+    }
+
+    #[test]
+    fn disabled_remote_deletion_preselects_nothing_and_reenables_explicit_destinations() {
+        let available = strings(&["origin", "upstream"]);
+        let config = Config {
+            no_remote: Some(true),
+            ..Config::default()
+        };
+        assert_eq!(remote_defaults(&available, Some(&config)), [false, false]);
+        assert_eq!(
+            resolve_remotes(available.clone(), &available, Some(&config)),
+            Some(available)
+        );
+    }
+
+    #[test]
+    fn no_remote_roundtrips_absence_true_and_explicit_false() -> Result<()> {
+        let (_dir, git) = crate::test_helpers::init_repo()?;
+        for no_remote in [None, Some(true), Some(false), None] {
+            let config = Config {
+                no_remote,
+                ..Config::default()
+            };
+            config.save(&git)?;
+            assert_eq!(Config::try_load(&git)?.unwrap().no_remote, no_remote);
+        }
+        for (value, expected) in [("yes", true), ("off", false), ("1", true), ("0", false)] {
+            validate_value("noRemote", value)?;
+            git.config_set("wipe.noRemote", value)?;
+            assert_eq!(Config::try_load(&git)?.unwrap().no_remote, Some(expected));
+        }
+        assert!(validate_value("noRemote", "sometimes").is_err());
+        git.config_set("wipe.noRemote", "sometimes")?;
+        assert!(
+            Config::try_load(&git)
+                .unwrap_err()
+                .to_string()
+                .contains("wipe.noRemote")
+        );
+        Ok(())
     }
 
     #[test]

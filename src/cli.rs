@@ -59,9 +59,21 @@ pub struct Cli {
     #[arg(long, conflicts_with = "remote_only")]
     pub local_only: bool,
 
-    /// Only clean remote branches (skip local deletion)
+    /// Only clean remote branches (skip local branches and worktrees)
+    ///
+    /// When wipe.noRemote is true, also supply --remote <NAME> to explicitly
+    /// enable deletion on the chosen remote repositories for this run.
     #[arg(long)]
     pub remote_only: bool,
+
+    /// Delete merged branches on this remote repository (repeat for several)
+    ///
+    /// Overrides wipe.noRemote and wipe.remote for deletion only; fetching is
+    /// unchanged. Deletes branches on remote repositories, not just local
+    /// remote-tracking refs. Local branches and worktrees are still cleaned
+    /// unless --remote-only is supplied.
+    #[arg(long = "remote", value_name = "NAME", conflicts_with = "local_only")]
+    pub remotes: Vec<String>,
 
     /// Skip worktree cleanup
     #[arg(long)]
@@ -269,11 +281,11 @@ pub enum ConfigAction {
 
     /// Set a configuration value
     Set {
-        /// Configuration key (e.g. worktrunk)
+        /// Configuration key (e.g. noRemote or worktrunk)
         ///
         /// For multi-valued keys (protected, ignore, remote, forgeRepo) this replaces
-        /// every existing value; use the add-*/remove-* subcommands to edit
-        /// them individually.
+        /// every repository-local value; use the add-*/remove-* subcommands to
+        /// edit them individually. Setting remote enables remote deletion locally.
         key: String,
         /// Value to set
         value: String,
@@ -306,7 +318,7 @@ pub enum ConfigAction {
         pattern: String,
     },
 
-    /// Add a remote to operate on
+    /// Add a deletion remote and enable remote deletion for this repository
     AddRemote {
         /// Remote name (e.g. origin)
         name: String,
@@ -359,6 +371,20 @@ pub enum ConfigAction {
 mod tests {
     use super::*;
     use clap::Parser;
+
+    #[test]
+    fn explicit_remotes_are_repeatable_without_disabling_local_cleanup() {
+        let cli = Cli::parse_from(["git-wipe", "--remote", "origin", "--remote", "upstream"]);
+        assert_eq!(cli.remotes, ["origin", "upstream"]);
+        assert!(!cli.remote_only);
+        for args in [
+            vec!["git-wipe", "--local-only", "--remote", "origin"],
+            vec!["git-wipe", "--remote", "origin", "--local-only"],
+        ] {
+            assert!(Cli::try_parse_from(args).is_err());
+        }
+        assert!(Cli::try_parse_from(["git-wipe", "--remote"]).is_err());
+    }
 
     #[test]
     fn cli_default_flags() {
