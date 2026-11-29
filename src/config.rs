@@ -130,9 +130,10 @@ pub fn normalize_key(key: &str) -> Result<String> {
                 suffix.to_ascii_lowercase()
             ));
         }
-        anyhow::bail!(
-            "unknown branch key '{key}'; use branch.<name>.wipe-protected or branch.<name>.wipe-ignored"
-        );
+        return Err(Message::new("unknown branch key ")
+            .value(key)
+            .text("; use branch.<name>.wipe-protected or branch.<name>.wipe-ignored")
+            .into());
     }
     let short = lower.strip_prefix("wipe.").unwrap_or(&lower);
     anyhow::ensure!(
@@ -152,7 +153,9 @@ pub fn normalize_key(key: &str) -> Result<String> {
                 | "jobs"
                 | "forge"
         ),
-        "unknown configuration key '{key}'; see `git wipe config set --help`"
+        Message::new("unknown configuration key ")
+            .value(key)
+            .text("; see `git wipe config set --help`")
     );
     Ok(format!("wipe.{short}"))
 }

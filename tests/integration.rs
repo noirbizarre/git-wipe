@@ -354,10 +354,10 @@ fn diagnostics_keep_their_colors_when_only_stderr_is_a_terminal() {
             false,
         ),
         (
-            vec!["config", "protect", "main"],
-            "main",
-            "Branch main marked as protected",
-            true,
+            vec!["--remote", "missing"],
+            "missing",
+            "unknown remote missing;",
+            false,
         ),
     ] {
         for no_color in [false, true] {
@@ -416,7 +416,12 @@ fn terminal_diagnostics_color_values_without_quotes_and_keep_json_plain() {
         (
             vec!["config", "set", "unknown-setting", "true"],
             "unknown-setting",
-            "unknown key unknown-setting",
+            "unknown configuration key unknown-setting",
+        ),
+        (
+            vec!["config", "set", "branch.main.unknown", "true"],
+            "branch.main.unknown",
+            "unknown branch key branch.main.unknown",
         ),
         (
             vec!["config", "set", "jobs", "not-a-number"],
