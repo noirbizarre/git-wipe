@@ -170,7 +170,9 @@ impl Session {
                 .get_termios()
                 .expect("PTY termios must be available")
                 .local_flags;
-            if !flags.intersects(LocalFlags::ICANON | LocalFlags::ECHO | LocalFlags::ISIG) {
+            // portable-pty may use a different nix version, but both expose the OS's flag bits.
+            if flags.bits() & (LocalFlags::ICANON | LocalFlags::ECHO | LocalFlags::ISIG).bits() == 0
+            {
                 break;
             }
             assert!(
