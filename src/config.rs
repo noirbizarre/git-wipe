@@ -382,7 +382,8 @@ impl Config {
         };
 
         let extra = ui.input(
-            "Additional patterns to protect (comma-separated, e.g. release/*)",
+            "Additional patterns to protect",
+            "Comma-separated, e.g. release/*",
             &extra_default,
         )?;
         protected.extend(parse_patterns(&extra));
@@ -400,7 +401,8 @@ impl Config {
             .map(|c| c.ignore.join(", "))
             .unwrap_or_default();
         let ignore_input = ui.input(
-            "Branch patterns to ignore entirely (comma-separated, e.g. wip/*)",
+            "Branch patterns to ignore entirely",
+            "Comma-separated, e.g. wip/*",
             &ignore_default,
         )?;
         let ignore = parse_patterns(&ignore_input);
