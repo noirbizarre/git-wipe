@@ -8,6 +8,13 @@ use crate::duration::MinAge;
 use crate::forge::setting::ForgeSetting;
 use crate::size::Size;
 
+// Share the palette with subcommands and generated help without a runtime UI dependency.
+const HELP_STYLES: clap::builder::Styles = clap::builder::Styles::styled()
+    .header(clap::builder::styling::AnsiColor::Cyan.on_default().bold())
+    .usage(clap::builder::styling::AnsiColor::Cyan.on_default().bold())
+    .literal(clap::builder::styling::AnsiColor::Cyan.on_default())
+    .placeholder(clap::builder::styling::Style::new().dimmed());
+
 /// Wipe out merged local branches and worktrees.
 ///
 /// Detects branches that have been merged into your main branch(es) and offers
@@ -17,7 +24,7 @@ use crate::size::Size;
 /// On first run, an interactive setup wizard stores preferences in the
 /// git config `[wipe]` section.
 #[derive(Parser, Debug)]
-#[command(name = "git-wipe", version, about, long_about)]
+#[command(name = "git-wipe", version, about, long_about, styles = HELP_STYLES)]
 pub struct Cli {
     /// Skip all confirmation prompts (auto-confirm deletions)
     #[arg(short = 'y', long)]

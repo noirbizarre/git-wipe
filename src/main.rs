@@ -33,14 +33,14 @@ mod worktrees;
 use std::process::ExitCode;
 
 use anyhow::{Context, Result};
-use clap::Parser;
+use clap::{CommandFactory, FromArgMatches};
 
 use cli::{Cli, Command, ConfigAction};
 use git::{GitCommandError, GitErrorKind};
 use report::Report;
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
+    let cli = parse_cli();
 
     // Before any `Style` or `Term` is built: `console` caches the colour
     // decision per stream on first use, so a later call would be a no-op.
@@ -96,6 +96,24 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn parse_cli() -> Cli {
+    let args: Vec<_> = std::env::args_os().collect();
+    // Clap exits while parsing help, before the parsed runtime color flag exists.
+    // Stop at `--` so positional text cannot accidentally disable styling.
+    let no_color = std::env::var_os("NO_COLOR").is_some()
+        || args
+            .iter()
+            .skip(1)
+            .take_while(|arg| *arg != "--")
+            .any(|arg| arg == "--no-color");
+    let mut command = Cli::command();
+    if no_color {
+        command = command.color(clap::ColorChoice::Never);
+    }
+    let matches = command.get_matches_from(args);
+    Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit())
 }
 
 /// Render a user-cancelled run, as text or as a JSON document.
@@ -756,6 +774,7 @@ fn resolve_worktrunk(git: &git::Git, ui: &ui::Ui, cli: &Cli, cfg: &config::Confi
 mod tests {
     use super::*;
     use crate::git::{GitCommandError, GitErrorKind};
+    use clap::Parser;
 
     fn git_err(kind: GitErrorKind, stderr: &str) -> anyhow::Error {
         anyhow::Error::new(GitCommandError {
