@@ -94,7 +94,7 @@ pub fn validate_value(key: &str, value: &str) -> Result<()> {
         }
         _ => anyhow::bail!(
             "unknown key '{key}', expected one of: protected, ignore, remote, worktrunk, \
-             noRemote, ignorelocks, checkbusy, effort, minage, minsize, jobs, forge, forgeRepo"
+             noremote, ignorelocks, checkbusy, effort, minage, minsize, jobs, forge, forgerepo"
         ),
     }
     Ok(())
@@ -187,8 +187,8 @@ impl Config {
         };
 
         let no_remote = git
-            .config_get_bool(&format!("{SECTION}.noRemote"))
-            .with_context(|| format!("invalid {SECTION}.noRemote in git config"))?;
+            .config_get_bool(&format!("{SECTION}.noremote"))
+            .with_context(|| format!("invalid {SECTION}.noremote in git config"))?;
 
         let ignore_locks = git
             .config_get_bool(&format!("{SECTION}.ignorelocks"))
@@ -234,7 +234,7 @@ impl Config {
             .transpose()
             .with_context(|| format!("invalid {SECTION}.forge in git config"))?;
 
-        let forge_repos = git.config_get_all(&format!("{SECTION}.forgeRepo"))?;
+        let forge_repos = git.config_get_all(&format!("{SECTION}.forgerepo"))?;
         let forge_repos = (!forge_repos.is_empty()).then_some(forge_repos);
 
         Ok(Some(Self {
@@ -263,10 +263,10 @@ impl Config {
             )?,
             None => git.config_unset_all(&format!("{SECTION}.checkbusy"))?,
         }
-        git.config_unset_all(&format!("{SECTION}.forgeRepo"))?;
+        git.config_unset_all(&format!("{SECTION}.forgerepo"))?;
         if let Some(repositories) = &self.forge_repos {
             for repository in repositories {
-                git.config_add(&format!("{SECTION}.forgeRepo"), repository)?;
+                git.config_add(&format!("{SECTION}.forgerepo"), repository)?;
             }
         }
         // Protected branches (multi-value)
@@ -292,10 +292,10 @@ impl Config {
         // Persist false as well: unsetting it would expose a global disable again.
         match self.no_remote {
             Some(value) => git.config_set(
-                &format!("{SECTION}.noRemote"),
+                &format!("{SECTION}.noremote"),
                 if value { "true" } else { "false" },
             )?,
-            None => git.config_unset_all(&format!("{SECTION}.noRemote"))?,
+            None => git.config_unset_all(&format!("{SECTION}.noremote"))?,
         }
 
         // Explicit false must survive saving and setup reruns.
@@ -1291,7 +1291,7 @@ mod tests {
         assert_eq!(Config::try_load(&git)?.unwrap(), config);
         config.forge_repos = None;
         config.save(&git)?;
-        assert!(git.config_get_all("wipe.forgeRepo")?.is_empty());
+        assert!(git.config_get_all("wipe.forgerepo")?.is_empty());
         assert_eq!(Config::try_load(&git)?.unwrap().forge_repos, None);
         Ok(())
     }
@@ -1460,17 +1460,18 @@ mod tests {
             assert_eq!(Config::try_load(&git)?.unwrap().no_remote, no_remote);
         }
         for (value, expected) in [("yes", true), ("off", false), ("1", true), ("0", false)] {
+            // Legacy mixed-case keys must remain usable with canonical lowercase lookups.
             validate_value("noRemote", value)?;
             git.config_set("wipe.noRemote", value)?;
             assert_eq!(Config::try_load(&git)?.unwrap().no_remote, Some(expected));
         }
-        assert!(validate_value("noRemote", "sometimes").is_err());
-        git.config_set("wipe.noRemote", "sometimes")?;
+        assert!(validate_value("noremote", "sometimes").is_err());
+        git.config_set("wipe.noremote", "sometimes")?;
         assert!(
             Config::try_load(&git)
                 .unwrap_err()
                 .to_string()
-                .contains("wipe.noRemote")
+                .contains("wipe.noremote")
         );
         Ok(())
     }

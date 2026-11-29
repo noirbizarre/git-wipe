@@ -436,7 +436,7 @@ fn handle_config_command(
             }
             if key.eq_ignore_ascii_case("remote") {
                 // An explicit destination must override an inherited disable locally.
-                git.config_set("wipe.noRemote", "false")?;
+                git.config_set("wipe.noremote", "false")?;
             }
             ui.success(&format!("Set {key} = {value}"));
             Ok(())
@@ -480,7 +480,7 @@ fn handle_config_command(
 
         ConfigAction::AddRemote { name } => {
             git.config_add(&format!("{}.remote", config::SECTION), &name)?;
-            git.config_set("wipe.noRemote", "false")?;
+            git.config_set("wipe.noremote", "false")?;
             ui.success(&format!("Added remote: {}", console::style(&name).cyan()));
             Ok(())
         }
@@ -492,14 +492,14 @@ fn handle_config_command(
         }
 
         ConfigAction::AddForgeRepo { repository } => {
-            config::validate_value("forgeRepo", &repository)?;
-            git.config_add(&format!("{}.forgeRepo", config::SECTION), &repository)?;
+            config::validate_value("forgerepo", &repository)?;
+            git.config_add(&format!("{}.forgerepo", config::SECTION), &repository)?;
             ui.success(&format!("Added forge repository: {repository}"));
             Ok(())
         }
 
         ConfigAction::RemoveForgeRepo { repository } => {
-            git.config_remove_value(&format!("{}.forgeRepo", config::SECTION), &repository)?;
+            git.config_remove_value(&format!("{}.forgerepo", config::SECTION), &repository)?;
             ui.success(&format!("Removed forge repository: {repository}"));
             Ok(())
         }

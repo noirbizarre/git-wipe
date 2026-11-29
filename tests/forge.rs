@@ -1142,7 +1142,7 @@ fn protected_tracking_selects_the_parent_project_for_github_and_gitlab() {
 fn repeated_cli_repositories_replace_config_and_union_answers_from_multiple_projects() {
     let dir = repo("https://github.com/user/fork.git");
     let p = dir.path();
-    git(p, &["config", "wipe.forgeRepo", "origin"]);
+    git(p, &["config", "wipe.forgerepo", "origin"]);
     git(
         p,
         &["remote", "add", "parent", "git@github.com:team/first.git"],
@@ -1270,7 +1270,7 @@ fn configured_repository_lists_can_be_edited_replaced_and_used_for_detection() {
     assert_eq!(body["variables"]["owner"], "team");
     config(&["add-forge-repo", "origin"]);
     config(&["set", "forgerepo", "origin"]);
-    assert_eq!(git(p, &["config", "--get-all", "wipe.forgeRepo"]), "origin");
+    assert_eq!(git(p, &["config", "--get-all", "wipe.forgerepo"]), "origin");
     let output = Command::cargo_bin("git-wipe")
         .unwrap()
         .current_dir(p)
@@ -1279,9 +1279,10 @@ fn configured_repository_lists_can_be_edited_replaced_and_used_for_detection() {
         .unwrap();
     let listing: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(listing["forge_repos"], json!(["origin"]));
+    // Legacy mixed-case arguments must still replace the full repository list.
     config(&["set", "forgeRepo", "https://github.com/team/project"]);
     assert_eq!(
-        git(p, &["config", "--get-all", "wipe.forgeRepo"]),
+        git(p, &["config", "--get-all", "wipe.forgerepo"]),
         "https://github.com/team/project"
     );
 }
