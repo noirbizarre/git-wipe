@@ -556,7 +556,8 @@ fn config_enables_the_forge_and_no_forge_overrides_it() {
 
 /// What the run reports when the forge is not involved at all.
 fn offline_reasons(dir: &Path) -> (Option<String>, Option<String>) {
-    let run = wipe(dir, &FakeForge::dead_url(), &[], &[]);
+    let forge = FakeForge::disconnecting();
+    let run = wipe(dir, &forge.url, &[], &[]);
     (run.reason("feature/done"), run.reason(AMENDED))
 }
 
@@ -646,10 +647,23 @@ fn graphql_errors_warn_and_fall_back() {
 #[test]
 fn an_unreachable_forge_warns_and_falls_back() {
     let dir = repo("https://github.com/o/r.git");
+    let unavailable = FakeForge::disconnecting();
+    let forge = FakeForge::start(github(vec![(AMENDED, tip(dir.path(), AMENDED))]));
 
-    let run = wipe(dir.path(), &FakeForge::dead_url(), TOKEN, &["--forge"]);
+    // The old dead URL released its port before the CLI connected, allowing
+    // another test's successful server to steal the supposedly failing endpoint.
+    assert!(
+        std::net::TcpListener::bind(unavailable.url.strip_prefix("http://").unwrap()).is_err(),
+        "the failing endpoint must keep its port reserved"
+    );
+    let run = wipe(dir.path(), &unavailable.url, TOKEN, &["--forge"]);
 
     assert_fell_back(dir.path(), &run, "network error");
+    assert!(forge.requests().is_empty());
+
+    let run = wipe(dir.path(), &forge.url, TOKEN, &["--forge"]);
+    assert_eq!(run.reason(AMENDED).as_deref(), Some("pr-merged"));
+    assert_eq!(forge.requests().len(), 1);
 }
 
 #[test]
@@ -687,7 +701,8 @@ fn a_repository_without_remotes_warns_and_runs_offline() {
     let dir = repo("https://github.com/o/r.git");
     git(dir.path(), &["remote", "remove", "origin"]);
 
-    let run = wipe(dir.path(), &FakeForge::dead_url(), TOKEN, &["--forge"]);
+    let forge = FakeForge::disconnecting();
+    let run = wipe(dir.path(), &forge.url, TOKEN, &["--forge"]);
 
     assert!(run.success, "{}", run.stderr);
     assert_eq!(run.warnings().len(), 1, "{:?}", run.warnings());
@@ -1302,10 +1317,11 @@ fn a_shared_destination_cache_still_checks_each_candidate_namespaces_tip() {
     assert!(run.success, "{:?}", run.json);
     assert_eq!(run.reason(AMENDED).as_deref(), Some("pr-merged"));
     assert_eq!(run.json["remotes"][0]["pr_merged"], json!([]));
+    let requests = forge.requests();
     assert_eq!(
-        forge.requests().len(),
+        requests.len(),
         1,
-        "local and remote scans share repository answers"
+        "local and remote scans share repository answers: {requests:?}"
     );
 }
 

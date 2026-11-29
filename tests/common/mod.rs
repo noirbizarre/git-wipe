@@ -273,10 +273,24 @@ impl FakeForge {
         Self { url, requests }
     }
 
-    /// An address nothing listens on: connections are refused.
-    pub fn dead_url() -> String {
+    /// Start an endpoint that closes connections without an HTTP response.
+    pub fn disconnecting() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        format!("http://{}", listener.local_addr().unwrap())
+        let url = format!("http://{}", listener.local_addr().unwrap());
+
+        // Keep the port reserved: dropping the listener here lets a parallel
+        // fake forge receive requests that were meant to fail. Accept and close
+        // instead of leaving clients waiting for their HTTP response timeout.
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                drop(stream);
+            }
+        });
+
+        Self {
+            url,
+            requests: Arc::default(),
+        }
     }
 
     pub fn requests(&self) -> Vec<Recorded> {
