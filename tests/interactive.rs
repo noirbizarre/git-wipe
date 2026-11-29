@@ -33,6 +33,16 @@ impl Session {
     }
 
     fn start_with_size(dir: &TempDir, args: &[&str], rows: u16, cols: u16) -> Self {
+        Self::start_with_size_and_path(dir, args, rows, cols, None)
+    }
+
+    fn start_with_size_and_path(
+        dir: &TempDir,
+        args: &[&str],
+        rows: u16,
+        cols: u16,
+        extra_path: Option<&std::path::Path>,
+    ) -> Self {
         let pair = portable_pty::native_pty_system()
             .openpty(portable_pty::PtySize {
                 rows,
@@ -44,6 +54,12 @@ impl Session {
             portable_pty::CommandBuilder::new(assert_cmd::cargo::cargo_bin!("git-wipe"));
         command.cwd(dir.path());
         command.args(args);
+        if let Some(path) = extra_path {
+            let inherited = std::env::var_os("PATH").unwrap_or_default();
+            let paths =
+                std::iter::once(path.to_path_buf()).chain(std::env::split_paths(&inherited));
+            command.env("PATH", std::env::join_paths(paths).unwrap());
+        }
         command.env("TERM", "xterm-256color");
         for key in ["NO_COLOR", "FORCE_COLOR", "CLICOLOR", "CLICOLOR_FORCE"] {
             command.env_remove(key);
@@ -256,6 +272,7 @@ fn accepting_defaults_deletes_values_rather_than_display_labels() {
     assert!(!dir.path().join("linked-alpha").exists());
     assert!(!session.text().contains("\x1b[36m"));
     let screen = session.screen();
+    assert!(!screen.contains("Found "), "{screen}");
     let summary = screen
         .lines()
         .find(|line| line.starts_with("Select branches to delete ·"))
@@ -263,6 +280,112 @@ fn accepting_defaults_deletes_values_rather_than_display_labels() {
     assert!(summary.contains("alpha, beta"), "{summary}");
     assert!(!summary.contains("linked-alpha"), "{summary}");
     assert!(!summary.contains("branch + worktree"), "{summary}");
+}
+
+#[test]
+fn forced_removal_keeps_metadata_in_options_but_only_names_in_the_accepted_summary() {
+    let dir = candidates();
+    std::fs::write(dir.path().join("linked-alpha/untracked.txt"), "keep me").unwrap();
+    let mut session = clean(&dir);
+    session.expect("branch + worktree");
+    // Dirty worktrees are opt-in even in the initial branch selection.
+    session.send(b" \r");
+    session.expect("Select worktrees to force-remove");
+    session.expect("Esc");
+    let screen = session.screen();
+    assert!(screen.contains("linked-alpha) dirty"), "{screen}");
+    assert!(!screen.contains("need forced removal"), "{screen}");
+    assert!(!screen.contains("unselected will be skipped"), "{screen}");
+    session.send(b" \r");
+    session.finish(true);
+    let screen = session.screen();
+    let summary = screen
+        .lines()
+        .find(|line| line.starts_with("Select worktrees to force-remove ·"))
+        .expect("the accepted force-removal prompt remains visible");
+    assert!(summary.ends_with("alpha"), "{summary}");
+    assert!(!summary.contains("linked-alpha"), "{summary}");
+    assert!(!summary.contains("dirty"), "{summary}");
+    assert!(!dir.path().join("linked-alpha").exists());
+    assert_eq!(git_branches(&dir), ["main"]);
+}
+
+#[test]
+fn automatic_force_deletion_reports_the_branch_without_its_worktree_path() {
+    let dir = init_repo();
+    configure(&dir);
+    git(&dir, &["checkout", "-b", "feature/squashed"]);
+    std::fs::write(dir.path().join("feature.txt"), "feature work").unwrap();
+    git(&dir, &["add", "feature.txt"]);
+    git(&dir, &["commit", "-m", "feature work"]);
+    git(&dir, &["checkout", "main"]);
+    git(&dir, &["merge", "--squash", "feature/squashed"]);
+    git(&dir, &["commit", "-m", "squash feature"]);
+    git(
+        &dir,
+        &["worktree", "add", "linked-squashed", "feature/squashed"],
+    );
+    // Discovery still invokes wt --version during dry-run; avoid a host dependency.
+    let bin = tempfile::tempdir().unwrap();
+    let wt = bin.path().join("wt");
+    std::fs::write(&wt, "#!/bin/sh\n[ \"$1\" = --version ]\n").unwrap();
+    std::fs::set_permissions(&wt, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let mut session = Session::start_with_size_and_path(
+        &dir,
+        &[
+            "--yes",
+            "--local-only",
+            "--no-fetch",
+            "--no-pull",
+            "--worktrunk",
+            "--dry-run",
+            "--no-color",
+        ],
+        30,
+        140,
+        Some(bin.path()),
+    );
+    session.finish(true);
+    let screen = session.screen();
+    let notice = screen
+        .lines()
+        .find(|line| line.contains("Auto force-deleting"))
+        .expect("automatic force deletion is explained");
+    assert_eq!(
+        notice.trim(),
+        "Auto force-deleting 'feature/squashed'; commits not reachable from any merge target."
+    );
+}
+
+#[test]
+fn empty_remote_results_style_the_remote_name_without_quotes() {
+    let dir = init_repo();
+    configure(&dir);
+    git(
+        &dir,
+        &["remote", "add", "origin", dir.path().to_str().unwrap()],
+    );
+    git(&dir, &["fetch", "origin"]);
+    for no_color in [false, true] {
+        let mut args = vec!["--yes", "--remote-only", "--no-fetch", "--no-pull"];
+        if no_color {
+            args.push("--no-color");
+        }
+        let mut session = Session::start(&dir, &args);
+        session.finish(true);
+        let transcript = session.text();
+        assert!(
+            session
+                .screen()
+                .contains("No merged remote branches on origin."),
+            "{transcript:?}"
+        );
+        assert_eq!(
+            transcript.contains("\x1b[36morigin\x1b[0m"),
+            !no_color,
+            "{transcript:?}"
+        );
+    }
 }
 
 #[test]
@@ -433,7 +556,7 @@ fn completed_fetch_and_pull_replace_their_pending_blocks_without_blank_lines() {
             "  ✔ origin updated\n",
             "✔ Pulled 1 target branch(es):\n",
             "  ✔ main updated\n",
-            "Found 2 merged local branch(es):\n",
+            "Select branches to delete ›",
         )),
         "{screen}"
     );
@@ -506,7 +629,12 @@ fn branch_paths_are_dimmed_and_status_stays_on_the_same_row() {
             assert!(cell.dim(), "{text}: column {column} is not dim");
             assert_eq!(cell.fgcolor(), vt100::Color::Default, "{text}");
         }
-        let heading = terminal.screen().cell(0, 0).unwrap();
+        let heading_row = terminal
+            .screen()
+            .rows(0, 140)
+            .position(|row| row.starts_with("Select branches to delete ›"))
+            .expect("the selection prompt is visible");
+        let heading = terminal.screen().cell(heading_row as u16, 0).unwrap();
         assert!(heading.bold());
         assert_eq!(heading.fgcolor(), vt100::Color::Default);
     }
@@ -518,7 +646,7 @@ fn branch_paths_are_dimmed_and_status_stays_on_the_same_row() {
     );
     session.expect("branch + worktree");
     let transcript = session.text();
-    let plain = console::strip_ansi_codes(&transcript);
+    let plain = session.screen();
     assert!(
         plain
             .lines()
