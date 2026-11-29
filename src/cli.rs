@@ -39,6 +39,12 @@ pub struct Cli {
     #[arg(short = 'f', long)]
     pub force: bool,
 
+    /// Treat dependency lock-file changes as dirty (default: ignore them)
+    ///
+    /// Overrides wipe.ignorelocks. Agent session markers remain ignored.
+    #[arg(long, global = true)]
+    pub no_ignore_locks: bool,
+
     /// Show what would be done without actually doing it
     #[arg(short = 'n', long)]
     pub dry_run: bool,

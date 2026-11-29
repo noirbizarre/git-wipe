@@ -1921,6 +1921,329 @@ fn min_size_excludes_a_small_worktree() {
 
 // ── Forced worktree removal ──────────────────────────────────────────
 
+fn configure_lock_fixture(dir: &tempfile::TempDir) {
+    configure(dir);
+    // Developer-global ignore rules must not hide lock files from these fixtures.
+    std::fs::write(dir.path().join(".git/info/exclude"), "!*\n").unwrap();
+}
+
+#[test]
+fn yes_removes_lock_only_worktrees_with_git_and_worktrunk() {
+    for backend in ["--no-worktrunk", "--worktrunk"] {
+        if backend == "--worktrunk"
+            && !StdCommand::new("wt")
+                .arg("--version")
+                .output()
+                .is_ok_and(|output| output.status.success())
+        {
+            eprintln!("skipping: worktrunk (`wt`) not available on PATH");
+            continue;
+        }
+        for state in ["untracked", "modified", "staged", "deleted"] {
+            let dir = init_repo();
+            configure_lock_fixture(&dir);
+            for file in ["Cargo.lock", "mise.lock"] {
+                std::fs::write(dir.path().join(file), "initial").unwrap();
+            }
+            for args in [vec!["add", "."], vec!["commit", "-m", "locks"]] {
+                assert!(
+                    StdCommand::new("git")
+                        .args(args)
+                        .current_dir(dir.path())
+                        .output()
+                        .unwrap()
+                        .status
+                        .success()
+                );
+            }
+            let wt = add_merged_worktree(&dir, "feature/locks", "wt-locks");
+            let file = if state == "untracked" {
+                "uv.lock"
+            } else {
+                "mise.lock"
+            };
+            if state == "deleted" {
+                std::fs::remove_file(wt.join(file)).unwrap();
+            } else {
+                std::fs::write(wt.join(file), "updated").unwrap();
+            }
+            if state == "staged" {
+                assert!(
+                    StdCommand::new("git")
+                        .args(["add", file])
+                        .current_dir(&wt)
+                        .output()
+                        .unwrap()
+                        .status
+                        .success()
+                );
+            }
+            let doc = json_output(
+                &dir,
+                &["--json", "--no-fetch", "--no-pull", "--local-only", backend],
+            );
+            assert!(!wt.exists(), "{backend} {state}: {doc}");
+            assert_eq!(doc["summary"]["worktrees_removed"], 1, "{doc}");
+            assert!(!git_branches(&dir).contains(&"feature/locks".to_string()));
+        }
+    }
+}
+
+#[test]
+fn fresh_ignored_churn_still_protects_an_old_worktree_with_min_age() {
+    use std::time::{Duration, SystemTime};
+
+    for file in ["mise.lock", ".qwen-session"] {
+        let dir = init_repo();
+        configure_lock_fixture(&dir);
+        // An old commit and explicit file timestamps isolate churn from checkout freshness.
+        assert!(
+            StdCommand::new("git")
+                .args([
+                    "commit",
+                    "--amend",
+                    "--no-edit",
+                    "--date=2000-01-01T00:00:00Z"
+                ])
+                .env("GIT_COMMITTER_DATE", "2000-01-01T00:00:00Z")
+                .current_dir(dir.path())
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        let wt = dir.path().join("wt-churn");
+        assert!(
+            StdCommand::new("git")
+                .args(["worktree", "add", "-b", "feature/churn"])
+                .arg(&wt)
+                .arg("main")
+                .current_dir(dir.path())
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        let old = SystemTime::now() - Duration::from_secs(7 * 86_400);
+        std::fs::File::open(wt.join("README.md"))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        std::fs::write(wt.join(file), "regenerable churn").unwrap();
+        std::fs::File::open(wt.join(file))
+            .unwrap()
+            .set_modified(SystemTime::now())
+            .unwrap();
+
+        let args = [
+            "--json",
+            "--no-fetch",
+            "--no-pull",
+            "--local-only",
+            "--no-worktrunk",
+            "--min-age",
+            "1d",
+        ];
+        let doc = json_output(&dir, &args);
+        let entry = doc["local"]["worktrees"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["branch"] == "feature/churn")
+            .unwrap();
+        assert_eq!(entry["status"], "too_young", "{file}: {doc}");
+        assert!(wt.exists());
+
+        // Once the ignored churn is old too, the same age guard permits cleanup.
+        std::fs::File::open(wt.join(file))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let doc = json_output(&dir, &args);
+        assert_eq!(doc["summary"]["worktrees_removed"], 1, "{file}: {doc}");
+        assert!(!wt.exists());
+    }
+}
+
+#[test]
+fn strict_lock_policy_and_real_edits_preserve_worktrees() {
+    for policy in ["cli", "config", "real edit"] {
+        let dir = init_repo();
+        configure_lock_fixture(&dir);
+        let wt = add_merged_worktree(&dir, "feature/locks", "wt-locks");
+        std::fs::write(wt.join("Cargo.lock"), "updated").unwrap();
+        std::fs::write(wt.join("mise.lock"), "updated").unwrap();
+        if policy == "real edit" {
+            std::fs::write(wt.join("README.md"), "authored work").unwrap();
+        }
+        if policy == "config" {
+            Command::cargo_bin("git-wipe")
+                .unwrap()
+                .current_dir(dir.path())
+                .args(["config", "set", "ignorelocks", "false"])
+                .assert()
+                .success();
+            assert_eq!(
+                json_output(&dir, &["config", "list", "--json"])["ignore_locks"],
+                false
+            );
+        }
+        let mut args = vec![
+            "--json",
+            "--no-fetch",
+            "--no-pull",
+            "--local-only",
+            "--no-worktrunk",
+        ];
+        if policy == "cli" {
+            args.push("--no-ignore-locks");
+        }
+        let doc = json_output(&dir, &args);
+        assert!(wt.exists(), "{policy}: {doc}");
+        assert_eq!(doc["summary"]["worktrees_removed"], 0);
+        assert!(git_branches(&dir).contains(&"feature/locks".to_string()));
+    }
+}
+
+#[test]
+fn session_markers_remain_disposable_under_both_lock_opt_outs() {
+    for opt_out in ["none", "cli", "config"] {
+        let dir = init_repo();
+        configure_lock_fixture(&dir);
+        let wt = add_merged_worktree(&dir, "feature/session", "wt-session");
+        std::fs::write(wt.join(".qwen-session"), "session pointer").unwrap();
+        if opt_out == "config" {
+            Command::cargo_bin("git-wipe")
+                .unwrap()
+                .current_dir(dir.path())
+                .args(["config", "set", "ignorelocks", "false"])
+                .assert()
+                .success();
+        }
+        let mut args = vec![
+            "--json",
+            "--no-fetch",
+            "--no-pull",
+            "--local-only",
+            "--no-worktrunk",
+        ];
+        if opt_out == "cli" {
+            args.push("--no-ignore-locks");
+        }
+        let doc = json_output(&dir, &args);
+        assert!(!wt.exists(), "{opt_out}: {doc}");
+    }
+}
+
+#[test]
+fn orphan_lock_churn_is_disposable_but_real_staged_edits_survive() {
+    for (real_edit, strict) in [(false, false), (false, true), (true, false)] {
+        let dir = init_repo();
+        configure_lock_fixture(&dir);
+        let wt = add_merged_worktree(&dir, "orphan", "wt-orphan");
+        std::fs::write(wt.join("mise.lock"), "updated").unwrap();
+        let file = if real_edit { "README.md" } else { "Cargo.lock" };
+        std::fs::write(wt.join(file), "staged content").unwrap();
+        assert!(
+            StdCommand::new("git")
+                .args(["add", file])
+                .current_dir(&wt)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        // Restoring the working copy must not conceal a real staged edit from the baseline checks.
+        if real_edit {
+            std::fs::write(wt.join(file), "# test").unwrap();
+        }
+        assert!(
+            StdCommand::new("git")
+                .args(["update-ref", "-d", "refs/heads/orphan"])
+                .current_dir(dir.path())
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        let mut args = vec![
+            "--json",
+            "--no-fetch",
+            "--no-pull",
+            "--local-only",
+            "--no-worktrunk",
+        ];
+        if strict {
+            args.push("--no-ignore-locks");
+        }
+        let doc = json_output(&dir, &args);
+        assert_eq!(wt.exists(), real_edit || strict, "{doc}");
+    }
+}
+
+#[test]
+fn inventory_and_dry_run_share_lock_policy_without_mutating_files() {
+    let dir = init_repo();
+    configure_lock_fixture(&dir);
+    let wt = add_merged_worktree(&dir, "feature/locks", "wt-locks");
+    std::fs::write(wt.join("mise.lock"), "updated").unwrap();
+    let before = repo_state(dir.path());
+    let config = std::fs::read(dir.path().join(".git/config")).unwrap();
+    let git_dir = StdCommand::new("git")
+        .args(["rev-parse", "--absolute-git-dir"])
+        .current_dir(&wt)
+        .output()
+        .unwrap();
+    assert!(git_dir.status.success());
+    let index_path =
+        std::path::PathBuf::from(String::from_utf8(git_dir.stdout).unwrap().trim()).join("index");
+    let index = std::fs::read(&index_path).unwrap();
+    for jobs in ["1", "2"] {
+        for strict in [false, true] {
+            let mut args = vec!["status", "--json", "--jobs", jobs];
+            if strict {
+                args.push("--no-ignore-locks");
+            }
+            let doc = json_output(&dir, &args);
+            let row = doc["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["branch"] == "feature/locks")
+                .unwrap();
+            assert_eq!(
+                row["status"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&serde_json::json!("dirty")),
+                strict,
+                "{doc}"
+            );
+        }
+    }
+    json_output(
+        &dir,
+        &[
+            "--json",
+            "--dry-run",
+            "--no-fetch",
+            "--no-pull",
+            "--local-only",
+            "--no-worktrunk",
+        ],
+    );
+    assert_eq!(repo_state(dir.path()), before);
+    assert_eq!(
+        std::fs::read(dir.path().join(".git/config")).unwrap(),
+        config
+    );
+    assert_eq!(std::fs::read(&index_path).unwrap(), index);
+    assert_eq!(
+        std::fs::read_to_string(wt.join("mise.lock")).unwrap(),
+        "updated"
+    );
+}
+
 /// Make `path` dirty with an untracked file.
 fn dirty_worktree(path: &std::path::Path) {
     std::fs::write(path.join("untracked.log"), "noise").unwrap();

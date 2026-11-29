@@ -314,6 +314,15 @@ fn handle_config_command(
                         },
                     );
 
+                    ui.field(
+                        "ignore locks",
+                        match cfg.ignore_locks {
+                            Some(true) => "enabled",
+                            Some(false) => "disabled",
+                            None => "(default: enabled)",
+                        },
+                    );
+
                     let branch_protected = git.branch_protected_list()?;
                     ui.field(
                         "branch protected",
@@ -568,6 +577,7 @@ fn list_config_json(git: &git::Git, no_color: bool) -> Result<()> {
         ignore: cfg.as_ref().map(|c| c.ignore.clone()).unwrap_or_default(),
         remotes: cfg.as_ref().and_then(|c| c.remotes.clone()),
         no_remote: cfg.as_ref().and_then(|c| c.no_remote),
+        ignore_locks: cfg.as_ref().and_then(|c| c.ignore_locks),
         branch_protected: git.branch_protected_list()?,
         branch_ignored: git.branch_ignored_list()?,
         effort: cfg.as_ref().and_then(|c| c.effort),
@@ -592,6 +602,7 @@ fn handle_status(git: &git::Git, ui: &ui::Ui, cli: &Cli, merged_only: bool) -> R
     let filter = branches::Filter::load(git, &cfg)?;
 
     let opts = status::StatusOptions {
+        no_ignore_locks: !resolve_ignore_locks(cli, &cfg),
         effort: resolve_effort(cli, &cfg)?,
         jobs: resolve_jobs(cli, &cfg),
         forge: resolve_forge(cli, &cfg),
@@ -651,6 +662,7 @@ fn handle_clean(git: &git::Git, ui: &ui::Ui, cli: &Cli) -> Result<()> {
     let jobs = resolve_jobs(cli, &cfg);
 
     let opts = cleaner::CleanerOptions {
+        no_ignore_locks: !resolve_ignore_locks(cli, &cfg),
         yes: cli.effective_yes(),
         force: cli.force,
         dry_run: cli.dry_run,
@@ -689,6 +701,11 @@ fn resolve_effort(cli: &Cli, cfg: &config::Config) -> Result<branches::Effort> {
         return branches::Effort::try_from(level);
     }
     Ok(cfg.effort.unwrap_or_default())
+}
+
+/// Keep inventory and cleanup on the same CLI > configuration > default policy.
+fn resolve_ignore_locks(cli: &Cli, cfg: &config::Config) -> bool {
+    !cli.no_ignore_locks && cfg.ignore_locks.unwrap_or(true)
 }
 
 /// Resolve whether the forge is consulted for merge detection.
@@ -1063,6 +1080,7 @@ mod tests {
         let cfg = config::Config::try_load(&git)?.expect("just saved");
         let filter = branches::Filter::load(&git, &cfg)?;
         let opts = status::StatusOptions {
+            no_ignore_locks: !resolve_ignore_locks(&cli, &cfg),
             effort: resolve_effort(&cli, &cfg)?,
             jobs: resolve_jobs(&cli, &cfg),
             min_age: cli.min_age.unwrap_or_default(),
@@ -1076,6 +1094,27 @@ mod tests {
         let scan = status::scan(&git, &filter, &ui::Ui::quiet(), opts, None)?;
         assert!(!status::filter_rows(scan.rows, opts).is_empty());
         Ok(())
+    }
+
+    #[test]
+    fn lock_filtering_defaults_on_and_cli_opt_out_overrides_configuration() {
+        for configured in [None, Some(true), Some(false)] {
+            let cfg = config::Config {
+                ignore_locks: configured,
+                ..config::Config::default()
+            };
+            assert_eq!(
+                resolve_ignore_locks(&Cli::parse_from(["git-wipe"]), &cfg),
+                configured.unwrap_or(true)
+            );
+            for args in [
+                vec!["git-wipe", "--no-ignore-locks"],
+                vec!["git-wipe", "status", "--no-ignore-locks"],
+                vec!["git-wipe", "--no-ignore-locks", "status"],
+            ] {
+                assert!(!resolve_ignore_locks(&Cli::parse_from(args), &cfg));
+            }
+        }
     }
 
     #[test]
@@ -1094,6 +1133,7 @@ mod tests {
         let cfg = config::Config::try_load(&git)?.expect("just saved");
         let filter = branches::Filter::load(&git, &cfg)?;
         let opts = status::StatusOptions {
+            no_ignore_locks: !resolve_ignore_locks(&cli, &cfg),
             effort: resolve_effort(&cli, &cfg)?,
             jobs: resolve_jobs(&cli, &cfg),
             min_age: cli.min_age.unwrap_or_default(),

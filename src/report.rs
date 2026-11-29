@@ -365,6 +365,8 @@ pub struct ConfigReport {
     pub remotes: Option<Vec<String>>,
     /// `null` means remote deletion has not been explicitly disabled or enabled.
     pub no_remote: Option<bool>,
+    /// `null` means dependency lock-file filtering is enabled by default.
+    pub ignore_locks: Option<bool>,
     pub branch_protected: Vec<String>,
     pub branch_ignored: Vec<String>,
     /// `null` means "use the built-in default".
@@ -599,6 +601,7 @@ mod tests {
                 ignore: Vec::new(),
                 remotes: None,
                 no_remote: None,
+                ignore_locks: None,
                 branch_protected: Vec::new(),
                 branch_ignored: Vec::new(),
                 worktrunk: None,
@@ -622,6 +625,7 @@ mod tests {
             ignore: Vec::new(),
             remotes: None,
             no_remote: None,
+            ignore_locks: None,
             branch_protected: Vec::new(),
             branch_ignored: Vec::new(),
             worktrunk: Some(true),
