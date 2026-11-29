@@ -1,8 +1,9 @@
 //! The `[wipe]` git config section, and the first-run setup wizard.
 //!
-//! Configuration is read from any git config scope but always written to the
-//! repository-local `.git/config`. [`Config::try_load`] returns `None` when the
-//! section is absent, which is what triggers the wizard in [`load_or_setup`].
+//! Configuration is read from any git config scope. Setup and default edits
+//! write to the repository-local `.git/config`; explicit global edits target
+//! user-wide settings. [`Config::try_load`] returns `None` when the section is
+//! absent, which is what triggers the wizard in [`load_or_setup`].
 
 use anyhow::{Context, Result};
 
@@ -100,6 +101,65 @@ pub fn validate_value(key: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
+/// Limit the generic interface to settings actually consumed by git-wipe.
+pub fn normalize_key(key: &str) -> Result<String> {
+    let lower = key.to_ascii_lowercase();
+    if lower.starts_with("branch.") {
+        if let Some((prefix, suffix)) = key.rsplit_once('.')
+            && prefix.len() > "branch.".len()
+            && matches!(
+                suffix.to_ascii_lowercase().as_str(),
+                "wipe-protected" | "wipe-ignored"
+            )
+        {
+            // Git subsection names are case-sensitive, unlike section and variable names.
+            return Ok(format!(
+                "branch.{}.{}",
+                &prefix[7..],
+                suffix.to_ascii_lowercase()
+            ));
+        }
+        anyhow::bail!(
+            "unknown branch key '{key}'; use branch.<name>.wipe-protected or branch.<name>.wipe-ignored"
+        );
+    }
+    let short = lower.strip_prefix("wipe.").unwrap_or(&lower);
+    anyhow::ensure!(
+        matches!(
+            short,
+            "protected"
+                | "ignore"
+                | "remote"
+                | "forgerepo"
+                | "worktrunk"
+                | "noremote"
+                | "ignorelocks"
+                | "checkbusy"
+                | "effort"
+                | "minage"
+                | "minsize"
+                | "jobs"
+                | "forge"
+        ),
+        "unknown configuration key '{key}'; see `git wipe config set --help`"
+    );
+    Ok(format!("wipe.{short}"))
+}
+
+/// Branch flags use the same boolean validation as other persisted flags.
+pub fn validate_key_value(full_key: &str, value: &str) -> Result<()> {
+    if let Some(key) = full_key.strip_prefix("wipe.") {
+        validate_value(key, value)
+    } else {
+        // Git's boolean reader rejects padded text; never persist a flag it cannot reload.
+        anyhow::ensure!(
+            value == value.trim(),
+            "use a boolean without surrounding whitespace"
+        );
+        parse_bool(value).map(|_| ())
+    }
+}
+
 /// Stored configuration from the `[wipe]` git config section.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -174,67 +234,72 @@ impl Config {
     /// which is why this is `try_load` rather than `load`: absence is an
     /// expected outcome, distinct from a failure to read the config.
     pub fn try_load(git: &Git) -> Result<Option<Self>> {
-        if !git.config_section_exists(SECTION)? {
+        Self::try_load_scoped(git, crate::git::ConfigReadScope::Effective)
+    }
+
+    /// Global summaries must not inherit repository-local settings.
+    pub fn try_load_scoped(git: &Git, scope: crate::git::ConfigReadScope) -> Result<Option<Self>> {
+        if !git.config_section_exists_scoped(SECTION, scope)? {
             return Ok(None);
         }
 
-        let protected = git.config_get_all(&format!("{SECTION}.protected"))?;
-        let ignore = git.config_get_all(&format!("{SECTION}.ignore"))?;
+        let protected = git.config_get_all_scoped(&format!("{SECTION}.protected"), scope)?;
+        let ignore = git.config_get_all_scoped(&format!("{SECTION}.ignore"), scope)?;
 
         let remotes = {
-            let vals = git.config_get_all(&format!("{SECTION}.remote"))?;
+            let vals = git.config_get_all_scoped(&format!("{SECTION}.remote"), scope)?;
             if vals.is_empty() { None } else { Some(vals) }
         };
 
         let no_remote = git
-            .config_get_bool(&format!("{SECTION}.noremote"))
+            .config_get_bool_scoped(&format!("{SECTION}.noremote"), scope)
             .with_context(|| format!("invalid {SECTION}.noremote in git config"))?;
 
         let ignore_locks = git
-            .config_get_bool(&format!("{SECTION}.ignorelocks"))
+            .config_get_bool_scoped(&format!("{SECTION}.ignorelocks"), scope)
             .with_context(|| format!("invalid {SECTION}.ignorelocks in git config"))?;
 
         let check_busy = git
-            .config_get_bool(&format!("{SECTION}.checkbusy"))
+            .config_get_bool_scoped(&format!("{SECTION}.checkbusy"), scope)
             .with_context(|| format!("invalid {SECTION}.checkbusy in git config"))?;
 
         let worktrunk = git
-            .config_get(&format!("{SECTION}.worktrunk"))?
+            .config_get_scoped(&format!("{SECTION}.worktrunk"), scope)?
             .map(|v| parse_bool(&v))
             .transpose()
             .with_context(|| format!("invalid {SECTION}.worktrunk in git config"))?;
 
         let effort = git
-            .config_get(&format!("{SECTION}.effort"))?
+            .config_get_scoped(&format!("{SECTION}.effort"), scope)?
             .map(|v| v.parse::<Effort>())
             .transpose()
             .with_context(|| format!("invalid {SECTION}.effort in git config"))?;
 
         let min_age = git
-            .config_get(&format!("{SECTION}.minage"))?
+            .config_get_scoped(&format!("{SECTION}.minage"), scope)?
             .map(|v| v.parse::<MinAge>())
             .transpose()
             .with_context(|| format!("invalid {SECTION}.minage in git config"))?;
 
         let min_size = git
-            .config_get(&format!("{SECTION}.minsize"))?
+            .config_get_scoped(&format!("{SECTION}.minsize"), scope)?
             .map(|v| v.parse::<Size>())
             .transpose()
             .with_context(|| format!("invalid {SECTION}.minsize in git config"))?;
 
         let jobs = git
-            .config_get(&format!("{SECTION}.jobs"))?
+            .config_get_scoped(&format!("{SECTION}.jobs"), scope)?
             .map(|v| parse_jobs(&v))
             .transpose()
             .with_context(|| format!("invalid {SECTION}.jobs in git config"))?;
 
         let forge = git
-            .config_get(&format!("{SECTION}.forge"))?
+            .config_get_scoped(&format!("{SECTION}.forge"), scope)?
             .map(|v| v.parse::<ForgeSetting>())
             .transpose()
             .with_context(|| format!("invalid {SECTION}.forge in git config"))?;
 
-        let forge_repos = git.config_get_all(&format!("{SECTION}.forgerepo"))?;
+        let forge_repos = git.config_get_all_scoped(&format!("{SECTION}.forgerepo"), scope)?;
         let forge_repos = (!forge_repos.is_empty()).then_some(forge_repos);
 
         Ok(Some(Self {

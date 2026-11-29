@@ -366,20 +366,41 @@ git wipe config set worktrunk false
 git wipe config set checkbusy false
 
 # Add a protected branch pattern
-git wipe config add-protected 'release/*'
+git wipe config add protected 'release/*'
+git wipe config remove protected 'release/*'
 
 # Ignore a single branch
-git wipe config ignore experiment
+git wipe config set branch.experiment.wipe-ignored true
+git wipe config unset branch.experiment.wipe-ignored
+
+# Manage user-wide preferences, including outside a repository
+git wipe config set --global effort 3
+git wipe config get --global effort
+
+# Read the effective value, or all entries of a list
+git wipe config get effort
+git wipe config get --all protected
 ```
 
-Each of these has a counterpart: `add-`/`remove-` pairs for the `protected`,
-`ignore` and `remote` patterns, and `protect`/`unprotect`, `ignore`/`unignore`
-for individual branches. `git wipe config -h` lists them all, and each has its
-own man page (`man git-wipe-config-set`).
+The commands are `set`, `get`, `add`, `remove`, `unset`, and `list`.
+Short keys expand to `wipe.<key>`; full `wipe.*` keys and
+`branch.<name>.wipe-protected` / `branch.<name>.wipe-ignored` are accepted too.
+Values are validated, and unrelated or unknown keys are refused.
+`set` replaces every entry of a key in the selected scope; `add` appends and
+`remove` deletes exact matching values, preserving other entries and their order.
+Literal removal requires Git 2.30 or later.
+`unset` removes the entire key from that scope. Removing absent values is a no-op;
+trying to remove an inherited value locally explains how to locate its source.
+`get` prints the last stored value to stdout, or every value with `--all`, and exits 1 if absent.
+`list` retains its human-readable summary of effective settings and defaults on stderr.
+See `git wipe config set --help` for examples, or `man git-wipe-config-set`.
 
 With `--json`, successful configuration edits emit one acknowledgement with
-`status: "success"`, `action` (the subcommand), `target` (the key, pattern,
-remote, or branch), and `value` (the new value for `set`, otherwise `null`).
+`status: "success"`, `action` (the subcommand), `scope` (`local` or `global`),
+`target` (the full key), and `value` (the supplied value, or `null` for `unset`).
+`get --json` returns `status`, `action`, `target`, `scope` (`effective` or `global`), and
+`values` (an array containing the last value, or all values with `--all`). An absent
+key returns `status: "missing"`, an empty array, and exit status 1.
 Configuration listing retains its inventory schema. Interactive setup requires
 a terminal and cannot run with `--json`.
 
@@ -391,8 +412,15 @@ resolved are `null`. Configuration errors contain `version`, `status: "error"`,
 ## Configuration
 
 Configuration is read from the `[wipe]` section of your git config at any
-scope (local, global or system). Every `git wipe config` subcommand **writes**
-to the repository-local `.git/config`:
+scope (local, global or system). By default, edits write to the repository-local
+`.git/config`, shared by linked worktrees. Every config action accepts `--global`:
+edits then target Git's user-wide configuration file and reads use only global settings.
+This works outside repositories, and the flag can precede or follow the action.
+Git selects the files using its standard HOME/XDG rules and environment overrides;
+scoped include handling also follows `git config`.
+Scalar values use Git's last-value precedence. Lists accumulate across scopes, so
+replacing or unsetting a local list does not erase inherited global entries.
+The stored configuration looks like:
 
 ```ini
 [wipe]
@@ -471,7 +499,7 @@ Setup without any available remotes also disables remote deletion, including for
 
 ```sh
 # Disable remote deletion globally
-git config --global wipe.noremote true
+git wipe config set --global noremote true
 
 # Disable or enable it for this repository
 git wipe config set noremote true
@@ -490,8 +518,10 @@ It does not change fetching: fetch/prune still uses `wipe.remote`, or all remote
 `--local-only` conflicts with `--remote`. With remote deletion disabled, `--remote-only` requires an explicit
 `--remote <NAME>`; it does not implicitly enable deletion on all remotes.
 
-Choosing remotes in setup, `config add-remote`, and `config set remote` explicitly enable remote deletion locally,
-overriding a global disable. Removing entries from the remote list does not disable deletion; use `noremote true`.
+Choosing remotes in setup explicitly enables remote deletion locally, overriding a global disable.
+`config add remote` and `config set remote` only edit the destination list; use
+`git wipe config set noremote false` to enable deletion explicitly.
+Removing entries from the remote list does not disable deletion; use `noremote true`.
 Existing configurations without `noremote` keep their previous deletion behavior.
 
 Any inherited `[wipe]` setting counts as configuration and bypasses first-run setup.
@@ -612,8 +642,8 @@ git wipe status --forge --forge-repo https://gitlab.com/group/subgroup/project.g
 
 # Persist a list; set replaces the list, add/remove edit individual entries
 git wipe config set forgerepo upstream
-git wipe config add-forge-repo https://gitlab.com/group/project.git
-git wipe config remove-forge-repo https://gitlab.com/group/project.git
+git wipe config add forgerepo https://gitlab.com/group/project.git
+git wipe config remove forgerepo https://gitlab.com/group/project.git
 ```
 
 A CLI selector list replaces the entire configured list. Selectors alone do not

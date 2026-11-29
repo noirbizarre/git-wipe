@@ -2,7 +2,7 @@
 //!
 //! Parsed with clap into [`Cli`] and [`ConfigAction`], which `main` dispatches.
 
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 
 use crate::duration::MinAge;
 use crate::forge::setting::ForgeSetting;
@@ -38,12 +38,6 @@ pub struct Cli {
     /// uncheck any entry.
     #[arg(short = 'f', long)]
     pub force: bool,
-
-    /// Treat dependency lock-file changes as dirty (default: ignore them)
-    ///
-    /// Overrides wipe.ignorelocks. Agent session markers remain ignored.
-    #[arg(long, global = true)]
-    pub no_ignore_locks: bool,
 
     /// Show what would be done without actually doing it
     #[arg(short = 'n', long)]
@@ -96,6 +90,40 @@ pub struct Cli {
     #[arg(long)]
     pub delete_gone: bool,
 
+    #[command(flatten)]
+    pub analysis: AnalysisArgs,
+
+    /// Use worktrunk (wt) for worktree removal to trigger pre/post-remove hooks
+    #[arg(long, overrides_with = "no_worktrunk")]
+    pub worktrunk: bool,
+
+    /// Do not use worktrunk for worktree removal (overrides config)
+    #[arg(long, overrides_with = "worktrunk")]
+    pub no_worktrunk: bool,
+
+    /// Output a single JSON document to stdout (implies --yes)
+    ///
+    /// Human-readable output is suppressed; piped JSON is compact and uncolored.
+    #[arg(long, global = true)]
+    pub json: bool,
+
+    /// Disable ANSI colours and styling in all output
+    ///
+    /// Also disabled for non-terminals or when NO_COLOR is set.
+    #[arg(long, global = true)]
+    pub no_color: bool,
+
+    #[command(subcommand)]
+    pub command: Option<Command>,
+}
+
+/// Analysis options belong to cleanup and status, not configuration commands.
+#[derive(Args, Debug, Clone, Default)]
+pub struct AnalysisArgs {
+    /// Treat dependency lock-file changes as dirty (overrides wipe.ignorelocks)
+    #[arg(long)]
+    pub no_ignore_locks: bool,
+
     /// How thorough merge detection should be (default: 2)
     ///
     /// Levels are cumulative:
@@ -107,8 +135,7 @@ pub struct Cli {
     /// 3: adds patch-id, simulated merge and squash patch-id detection,
     /// the most thorough but noticeably slower.
     ///
-    /// Global, so `status` classifies branches exactly like a wipe run does.
-    #[arg(long, value_name = "LEVEL", global = true, value_parser = clap::value_parser!(u8).range(1..=3))]
+    #[arg(long, value_name = "LEVEL", value_parser = clap::value_parser!(u8).range(1..=3))]
     pub effort: Option<u8>,
 
     /// Skip worktrees changed less than this long ago (default: 0s)
@@ -120,7 +147,7 @@ pub struct Cli {
     ///
     /// On `status` this is a filter instead of a guard: only entries at least
     /// this old are listed, and the configured `wipe.minage` is not inherited.
-    #[arg(long, value_name = "DURATION", global = true)]
+    #[arg(long, value_name = "DURATION")]
     pub min_age: Option<MinAge>,
 
     /// Skip worktrees smaller than this on disk (default: 0B)
@@ -135,14 +162,14 @@ pub struct Cli {
     ///
     /// Computing a worktree's size walks its directory tree, so sizing is
     /// skipped unless this or --size is given.
-    #[arg(long, value_name = "SIZE", global = true)]
+    #[arg(long, value_name = "SIZE")]
     pub min_size: Option<Size>,
 
     /// Compute and show worktree sizes, without filtering or excluding anything
     ///
     /// Implied by a non-zero --min-size. Exists so sizes can be inspected
     /// without setting a threshold.
-    #[arg(long, global = true)]
+    #[arg(long)]
     pub size: bool,
 
     /// Number of git probes to run at once during analysis (default: CPU count)
@@ -154,27 +181,18 @@ pub struct Cli {
     /// Fetching, pulling, deleting branches and removing worktrees always run
     /// serially. `--verbose` forces 1 so the echoed commands stay in order.
     ///
-    /// Global, so `status` can overlap its probes the same way.
-    #[arg(short = 'j', long, value_name = "N", global = true, value_parser = clap::value_parser!(u32).range(1..))]
+    #[arg(short = 'j', long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
     pub jobs: Option<u32>,
-
-    /// Use worktrunk (wt) for worktree removal to trigger pre/post-remove hooks
-    #[arg(long, overrides_with = "no_worktrunk")]
-    pub worktrunk: bool,
-
-    /// Do not use worktrunk for worktree removal (overrides config)
-    #[arg(long, overrides_with = "worktrunk")]
-    pub no_worktrunk: bool,
 
     /// Protect worktrees used by live processes (default: enabled)
     ///
     /// Also adds the informational busy status. Overrides wipe.checkbusy.
     /// Only explicit --force bypasses this protection during cleanup.
-    #[arg(long, global = true, overrides_with = "no_check_busy")]
+    #[arg(long, overrides_with = "no_check_busy")]
     pub check_busy: bool,
 
     /// Skip process-table scanning (overrides wipe.checkbusy)
-    #[arg(long, global = true, overrides_with = "check_busy")]
+    #[arg(long, overrides_with = "check_busy")]
     pub no_check_busy: bool,
 
     /// Ask the forge which requests were merged or closed, before trying git (networked)
@@ -206,8 +224,7 @@ pub struct Cli {
         value_name = "KIND",
         num_args = 0..=1,
         require_equals = true,
-        default_missing_value = "true",
-        global = true
+        default_missing_value = "true"
     )]
     pub forge: Option<ForgeSetting>,
 
@@ -216,54 +233,49 @@ pub struct Cli {
     /// Accepts a Git remote name or repository URL. Replaces wipe.forgerepo.
     /// By default, uses the tracking remotes of protected branches, otherwise
     /// upstream, then origin. Does not enable forge access by itself.
-    #[arg(long, value_name = "REMOTE-OR-URL", global = true)]
+    #[arg(long, value_name = "REMOTE-OR-URL")]
     pub forge_repo: Vec<String>,
 
     /// Do not consult the forge (overrides config)
-    #[arg(long, overrides_with = "forge", global = true)]
+    #[arg(long, overrides_with = "forge")]
     pub no_forge: bool,
+}
 
-    /// Output a single JSON document to stdout (implies --yes)
-    ///
-    /// Human-readable output is suppressed: stdout carries the document alone.
-    /// The document is pretty-printed with supported terminal colors and compact
-    /// and uncolored when piped or redirected. NO_COLOR or --no-color disables
-    /// colors without changing the layout.
-    ///
-    /// Global so it can be given before or after a subcommand
-    /// (`git wipe config list --json`).
-    #[arg(long, global = true)]
-    pub json: bool,
+// Keep runtime consumers focused on effective options rather than their CLI placement.
+impl std::ops::Deref for Cli {
+    type Target = AnalysisArgs;
+    fn deref(&self) -> &Self::Target {
+        &self.analysis
+    }
+}
 
-    /// Disable ANSI colours and styling in all output
-    ///
-    /// Colour is disabled automatically already when the stream is not a
-    /// terminal, or when the standard `NO_COLOR` environment variable is set;
-    /// this flag forces it off regardless.
-    ///
-    /// Global so it can be given before or after a subcommand.
-    #[arg(long, global = true)]
-    pub no_color: bool,
-
-    #[command(subcommand)]
-    pub command: Option<Command>,
+impl std::ops::DerefMut for Cli {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.analysis
+    }
 }
 
 impl Cli {
-    /// Clap propagates global values across subcommands after applying overrides,
-    /// which can resurrect the earlier flag when the pair straddles a subcommand.
-    pub fn resolve_busy_flag_order(&mut self, args: &[std::ffi::OsString]) {
-        if self.check_busy
-            && self.no_check_busy
-            && let Some(last) = args
-                .iter()
-                .skip(1)
-                .take_while(|arg| *arg != "--")
-                .filter(|arg| *arg == "--check-busy" || *arg == "--no-check-busy")
-                .last()
-        {
-            self.check_busy = last == "--check-busy";
-            self.no_check_busy = !self.check_busy;
+    /// Merge status-local arguments after root arguments, preserving CLI order.
+    pub fn resolve_analysis_args(&mut self) {
+        if let Some(Command::Status { analysis, .. }) = &mut self.command {
+            let later = std::mem::take(analysis);
+            self.analysis.effort = later.effort.or(self.analysis.effort);
+            self.analysis.jobs = later.jobs.or(self.analysis.jobs);
+            self.analysis.min_age = later.min_age.or(self.analysis.min_age);
+            self.analysis.min_size = later.min_size.or(self.analysis.min_size);
+            self.analysis.size |= later.size;
+            self.analysis.no_ignore_locks |= later.no_ignore_locks;
+            self.analysis.forge_repo.extend(later.forge_repo);
+            // A later member of an override pair replaces the whole earlier pair.
+            if later.check_busy || later.no_check_busy {
+                self.analysis.check_busy = later.check_busy;
+                self.analysis.no_check_busy = later.no_check_busy;
+            }
+            if later.forge.is_some() || later.no_forge {
+                self.analysis.forge = later.forge;
+                self.analysis.no_forge = later.no_forge;
+            }
         }
     }
 
@@ -283,6 +295,9 @@ pub enum Command {
 
     /// Manage git-wipe configuration
     Config {
+        /// Read or write user-wide Git configuration (works outside repositories)
+        #[arg(long, global = true)]
+        global: bool,
         #[command(subcommand)]
         action: ConfigAction,
     },
@@ -302,6 +317,8 @@ pub enum Command {
     /// non-existent everywhere else.
     #[command(alias = "list")]
     Status {
+        #[command(flatten)]
+        analysis: AnalysisArgs,
         /// Only list branches detected as merged into a protected branch
         #[arg(long)]
         merged: bool,
@@ -313,92 +330,52 @@ pub enum ConfigAction {
     /// Display current configuration
     List,
 
-    /// Set a configuration value
+    /// Replace a configuration value in the selected scope
+    ///
+    /// Short keys refer to wipe.<key>; full wipe keys and per-branch wipe flags
+    /// are also accepted. Without --global, writes target repository-local config.
+    /// List replacement does not erase values inherited from other scopes.
+    #[command(after_help = "Examples:
+  git wipe config set --global effort 3
+  git wipe config get --global effort
+  git wipe config set protected main
+  git wipe config add protected 'release/*'
+  git wipe config remove protected 'release/*'
+  git wipe config add ignore 'wip/*'
+  git wipe config remove ignore 'wip/*'
+  git wipe config add remote origin
+  git wipe config set noremote false
+  git wipe config remove remote origin
+  git wipe config add forgerepo upstream
+  git wipe config remove forgerepo upstream
+  git wipe config set branch.main.wipe-protected true
+  git wipe config unset branch.main.wipe-protected
+  git wipe config set branch.topic.wipe-ignored true
+  git wipe config unset branch.topic.wipe-ignored
+
+List keys: protected, ignore, remote, forgerepo.
+Other keys: worktrunk, noremote, ignorelocks, checkbusy, effort, minage,
+minsize, jobs, forge. Remote edits do not enable deletion; set noremote false explicitly.")]
     Set {
-        /// Configuration key (e.g. noremote or worktrunk)
-        ///
-        /// For multi-valued keys (protected, ignore, remote, forgerepo) this replaces
-        /// every repository-local value; use the add-*/remove-* subcommands to
-        /// edit them individually. Setting remote enables remote deletion locally.
+        /// Configuration key (e.g. effort, wipe.effort, branch.main.wipe-protected)
         key: String,
         /// Value to set
         value: String,
     },
 
-    /// Add a protected branch pattern
-    AddProtected {
-        /// Glob pattern (e.g. release/*)
-        pattern: String,
+    /// Read a stored value (last value wins; absent keys exit 1)
+    Get {
+        key: String,
+        /// Print every value in Git configuration order
+        #[arg(long)]
+        all: bool,
     },
-
-    /// Remove a protected branch pattern
-    RemoveProtected {
-        /// Glob pattern to remove
-        pattern: String,
-    },
-
-    /// Add an ignored branch pattern
-    ///
-    /// Ignored branches are not fetched and are invisible to every detection
-    /// pass. Ignoring takes precedence over protection.
-    AddIgnore {
-        /// Glob pattern (e.g. wip/*)
-        pattern: String,
-    },
-
-    /// Remove an ignored branch pattern
-    RemoveIgnore {
-        /// Glob pattern to remove
-        pattern: String,
-    },
-
-    /// Add a deletion remote and enable remote deletion for this repository
-    AddRemote {
-        /// Remote name (e.g. origin)
-        name: String,
-    },
-
-    /// Remove a remote from the configured list
-    RemoveRemote {
-        /// Remote name to remove
-        name: String,
-    },
-
-    /// Add a repository to query for merged or closed requests
-    AddForgeRepo {
-        /// Git remote name or repository URL
-        repository: String,
-    },
-
-    /// Remove a repository from the forge lookup list
-    RemoveForgeRepo {
-        /// Exact configured remote name or repository URL
-        repository: String,
-    },
-
-    /// Mark a branch as protected via per-branch config
-    Protect {
-        /// Branch name to protect
-        branch: String,
-    },
-
-    /// Remove per-branch protection from a branch
-    Unprotect {
-        /// Branch name to unprotect
-        branch: String,
-    },
-
-    /// Mark a branch as ignored via per-branch config
-    Ignore {
-        /// Branch name to ignore
-        branch: String,
-    },
-
-    /// Remove the per-branch ignore flag from a branch
-    Unignore {
-        /// Branch name to stop ignoring
-        branch: String,
-    },
+    /// Append a value without replacing existing entries
+    Add { key: String, value: String },
+    /// Remove every exact occurrence of a value in the selected scope
+    Remove { key: String, value: String },
+    /// Remove all values for a key in the selected scope
+    Unset { key: String },
 }
 
 #[cfg(test)]
@@ -597,7 +574,8 @@ mod tests {
         let cli = Cli::parse_from(["git-wipe", "--forge", "status"]);
         assert_eq!(cli.forge, Some(ForgeSetting::Auto));
         assert!(matches!(cli.command, Some(Command::Status { .. })));
-        let cli = Cli::parse_from(["git-wipe", "status", "--forge"]);
+        let mut cli = Cli::parse_from(["git-wipe", "status", "--forge"]);
+        cli.resolve_analysis_args();
         assert_eq!(cli.forge, Some(ForgeSetting::Auto));
     }
 
@@ -625,7 +603,7 @@ mod tests {
         let cli = Cli::parse_from(["git-wipe", "config", "list"]);
         assert!(cli.command.is_some());
         match cli.command.unwrap() {
-            Command::Config { action } => match action {
+            Command::Config { action, .. } => match action {
                 ConfigAction::List => {} // expected
                 _ => panic!("Expected ConfigAction::List"),
             },
@@ -634,7 +612,7 @@ mod tests {
 
         let cli = Cli::parse_from(["git-wipe", "config", "set", "remote", "origin"]);
         match cli.command.unwrap() {
-            Command::Config { action } => match action {
+            Command::Config { action, .. } => match action {
                 ConfigAction::Set { key, value } => {
                     assert_eq!(key, "remote");
                     assert_eq!(value, "origin");
@@ -644,13 +622,14 @@ mod tests {
             other => panic!("Expected Command::Config, got {other:?}"),
         }
 
-        let cli = Cli::parse_from(["git-wipe", "config", "add-protected", "release/*"]);
+        let cli = Cli::parse_from(["git-wipe", "config", "add", "protected", "release/*"]);
         match cli.command.unwrap() {
-            Command::Config { action } => match action {
-                ConfigAction::AddProtected { pattern } => {
-                    assert_eq!(pattern, "release/*");
+            Command::Config { action, .. } => match action {
+                ConfigAction::Add { key, value } => {
+                    assert_eq!(key, "protected");
+                    assert_eq!(value, "release/*");
                 }
-                _ => panic!("Expected ConfigAction::AddProtected"),
+                _ => panic!("Expected ConfigAction::Add"),
             },
             other => panic!("Expected Command::Config, got {other:?}"),
         }
@@ -660,7 +639,7 @@ mod tests {
     fn cli_status_subcommand() {
         let cli = Cli::parse_from(["git-wipe", "status"]);
         match cli.command.unwrap() {
-            Command::Status { merged } => assert!(!merged),
+            Command::Status { merged, .. } => assert!(!merged),
             other => panic!("Expected Command::Status, got {other:?}"),
         }
     }
@@ -669,7 +648,7 @@ mod tests {
     fn cli_status_list_alias() {
         let cli = Cli::parse_from(["git-wipe", "list"]);
         match cli.command.unwrap() {
-            Command::Status { merged } => assert!(!merged),
+            Command::Status { merged, .. } => assert!(!merged),
             other => panic!("Expected Command::Status, got {other:?}"),
         }
     }
@@ -678,14 +657,14 @@ mod tests {
     fn cli_status_merged_flag() {
         let cli = Cli::parse_from(["git-wipe", "status", "--merged"]);
         match cli.command.unwrap() {
-            Command::Status { merged } => assert!(merged),
+            Command::Status { merged, .. } => assert!(merged),
             other => panic!("Expected Command::Status, got {other:?}"),
         }
     }
 
     #[test]
     fn cli_global_flags_after_a_subcommand() {
-        let cli = Cli::parse_from([
+        let mut cli = Cli::parse_from([
             "git-wipe",
             "status",
             "--effort",
@@ -700,6 +679,7 @@ mod tests {
             "--json",
             "--no-color",
         ]);
+        cli.resolve_analysis_args();
         assert_eq!(cli.effort, Some(3));
         assert_eq!(cli.jobs, Some(2));
         assert_eq!(cli.min_age, Some("2h".parse().unwrap()));
@@ -733,6 +713,44 @@ mod tests {
         assert!(cli.size);
         assert!(cli.json);
         assert!(cli.no_color);
+    }
+
+    #[test]
+    fn status_arguments_override_root_scalars_and_pairs_and_append_selectors() {
+        let mut cli = Cli::parse_from([
+            "git-wipe",
+            "--effort",
+            "1",
+            "--jobs",
+            "2",
+            "--no-forge",
+            "--check-busy",
+            "--forge-repo",
+            "origin",
+            "status",
+            "--effort",
+            "3",
+            "--forge=gitlab",
+            "--no-check-busy",
+            "--forge-repo",
+            "upstream",
+        ]);
+        cli.resolve_analysis_args();
+        assert_eq!(cli.effort, Some(3));
+        assert_eq!(cli.jobs, Some(2));
+        assert_eq!(cli.forge_repo, ["origin", "upstream"]);
+        assert_eq!(
+            cli.forge,
+            Some(ForgeSetting::Kind(crate::forge::setting::ForgeKind::GitLab))
+        );
+        assert!(!cli.no_forge);
+        assert!(!cli.check_busy);
+        assert!(cli.no_check_busy);
+
+        let mut cli = Cli::parse_from(["git-wipe", "--forge", "status", "--no-forge"]);
+        cli.resolve_analysis_args();
+        assert_eq!(cli.forge, None);
+        assert!(cli.no_forge);
     }
 
     #[test]
