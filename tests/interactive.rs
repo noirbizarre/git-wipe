@@ -332,31 +332,36 @@ fn automatic_force_deletion_reports_the_branch_without_its_worktree_path() {
     let wt = bin.path().join("wt");
     std::fs::write(&wt, "#!/bin/sh\n[ \"$1\" = --version ]\n").unwrap();
     std::fs::set_permissions(&wt, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    let mut session = Session::start_with_size_and_path(
-        &dir,
-        &[
+    for no_color in [false, true] {
+        let mut args = vec![
             "--yes",
             "--local-only",
             "--no-fetch",
             "--no-pull",
             "--worktrunk",
             "--dry-run",
-            "--no-color",
-        ],
-        30,
-        140,
-        Some(bin.path()),
-    );
-    session.finish(true);
-    let screen = session.screen();
-    let notice = screen
-        .lines()
-        .find(|line| line.contains("Auto force-deleting"))
-        .expect("automatic force deletion is explained");
-    assert_eq!(
-        notice.trim(),
-        "Auto force-deleting 'feature/squashed'; commits not reachable from any merge target."
-    );
+        ];
+        if no_color {
+            args.push("--no-color");
+        }
+        let mut session = Session::start_with_size_and_path(&dir, &args, 30, 140, Some(bin.path()));
+        session.finish(true);
+        let screen = session.screen();
+        let notice = screen
+            .lines()
+            .find(|line| line.contains("Auto force-deleting"))
+            .expect("automatic force deletion is explained");
+        assert_eq!(
+            notice.trim(),
+            "Auto force-deleting feature/squashed; commits not reachable from any merge target."
+        );
+        assert_eq!(
+            session.text().contains("\x1b[36mfeature/squashed\x1b[0m"),
+            !no_color,
+            "{:?}",
+            session.text()
+        );
+    }
 }
 
 #[test]

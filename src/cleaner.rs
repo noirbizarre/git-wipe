@@ -17,6 +17,7 @@ use crate::config::Config;
 use crate::duration::MinAge;
 use crate::forge::{ForgeSetting, ForgeSource, RemoteForges};
 use crate::git::{Git, Worktree};
+use crate::message::Message;
 use crate::parallel;
 use crate::pid;
 use crate::report::{
@@ -44,9 +45,10 @@ fn fail_path(ui: &Ui, report: &mut Report, action: &str, path: &Path, err: &anyh
 }
 
 /// Emit a warning to both the user and the JSON report.
-fn warn(ui: &Ui, report: &mut Report, message: &str) {
-    ui.warning(message);
-    report.push_warning(message);
+fn warn(ui: &Ui, report: &mut Report, message: impl Into<Message>) {
+    let message = message.into();
+    ui.warning(&message.terminal());
+    report.push_warning(message.to_string());
 }
 
 /// Options controlling cleaner behaviour, derived from CLI flags.
@@ -155,15 +157,18 @@ fn dirty_branches(
     small: &HashSet<PathBuf>,
     jobs: usize,
     ignore_locks: bool,
-) -> (HashSet<String>, Vec<String>) {
+) -> (HashSet<String>, Vec<Message>) {
     let to_probe: Vec<(&String, &Worktree)> = candidates
         .iter()
         .filter_map(|branch| wt_map.get(branch).map(|wt| (branch, wt)))
         .filter(|(_, wt)| worktree_guard(wt, young, small, busy).is_none())
         .collect();
     let probes = parallel::map(&to_probe, jobs, |_, (_, wt)| {
-        git.worktree_dirty(&wt.path, ignore_locks)
-            .map_err(|e| format!("Could not check status of '{}': {e}", tilde_path(&wt.path)))
+        git.worktree_dirty(&wt.path, ignore_locks).map_err(|e| {
+            Message::new("Could not check status of ")
+                .value(tilde_path(&wt.path))
+                .text(format!(": {e}"))
+        })
     });
 
     let mut dirty = HashSet::new();
@@ -301,7 +306,7 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                     warn(
                         ui,
                         &mut report,
-                        &format!(
+                        format!(
                             "Continuing without {} remote(s); detection results for {} may be stale.",
                             failed.len(),
                             failed.join(", ")
@@ -359,7 +364,11 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                 for (index, (branch, remote, upstream_branch)) in pullable.iter().enumerate() {
                     if opts.dry_run {
                         ui.dry_run(&format!(
-                            "Would pull '{branch}' from {remote}/{upstream_branch}."
+                            "Would pull {} from {}.",
+                            console::style(branch).for_stderr().cyan(),
+                            console::style(format!("{remote}/{upstream_branch}"))
+                                .for_stderr()
+                                .cyan()
                         ));
                         report.pull.branches.push(PulledBranch {
                             branch: branch.clone(),
@@ -792,7 +801,7 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                         warn(
                             ui,
                             &mut report,
-                            &format!(
+                            format!(
                                 "Could not resolve merge targets, \
                                  treating worktree branches as unmerged: {e}"
                             ),
@@ -827,7 +836,7 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
             struct Scan {
                 dirty: bool,
                 unmerged: bool,
-                warnings: Vec<String>,
+                warnings: Vec<Message>,
             }
 
             let scans = parallel::map(&to_scan, opts.jobs, |_, (branch, wt)| {
@@ -835,10 +844,11 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                 let dirty = match git.worktree_dirty(&wt.path, !opts.no_ignore_locks) {
                     Ok(v) => v,
                     Err(e) => {
-                        warnings.push(format!(
-                            "Could not check status of '{}': {e}",
-                            tilde_path(&wt.path)
-                        ));
+                        warnings.push(
+                            Message::new("Could not check status of ")
+                                .value(tilde_path(&wt.path))
+                                .text(format!(": {e}")),
+                        );
                         false
                     }
                 };
@@ -849,9 +859,11 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                             // Assume unmerged: that only means the worktree is
                             // surfaced for explicit confirmation rather than
                             // silently force-removed.
-                            warnings.push(format!(
-                                "Could not check whether '{branch}' has unmerged commits: {e}"
-                            ));
+                            warnings.push(
+                                Message::new("Could not check whether ")
+                                    .value(branch)
+                                    .text(format!(" has unmerged commits: {e}")),
+                            );
                             true
                         }
                     }
@@ -895,7 +907,8 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
             for branch in &auto_force {
                 force_map.insert(branch.clone(), (false, true));
                 ui.muted(&format!(
-                    "Auto force-deleting '{branch}'; commits not reachable from any merge target."
+                    "Auto force-deleting {}; commits not reachable from any merge target.",
+                    console::style(branch).for_stderr().cyan()
                 ));
             }
             if !problematic.is_empty() {
@@ -953,11 +966,11 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                         warn(
                             ui,
                             &mut report,
-                            &format!(
-                                "Skipping '{}' ({}); worktree and branch left untouched.",
-                                console::style(branch).yellow(),
-                                tilde_path(&wt.path),
-                            ),
+                            Message::new("Skipping ")
+                                .yellow_value(branch)
+                                .text(" (")
+                                .value(tilde_path(&wt.path))
+                                .text("); worktree and branch left untouched."),
                         );
                     }
                 }
@@ -1008,8 +1021,8 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                         }
                         if opts.dry_run {
                             ui.dry_run(&format!(
-                                "Would remove worktree '{}'.",
-                                tilde_path(&wt.path)
+                                "Would remove worktree {}.",
+                                console::style(tilde_path(&wt.path)).for_stderr().cyan()
                             ));
                             if opts.use_worktrunk {
                                 wt_handled_branches.insert(branch.clone());
@@ -1083,10 +1096,9 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                             warn(
                                 ui,
                                 &mut report,
-                                &format!(
-                                    "Could not check orphan '{}': {err}; explicit force is required.",
-                                    tilde_path(&wt.path)
-                                ),
+                                Message::new("Could not check orphan ")
+                                    .value(tilde_path(&wt.path))
+                                    .text(format!(": {err}; explicit force is required.")),
                             );
                             true
                         }
@@ -1134,8 +1146,8 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                     }
                     if opts.dry_run {
                         ui.dry_run(&format!(
-                            "Would remove worktree '{}'.",
-                            tilde_path(&wt.path)
+                            "Would remove worktree {}.",
+                            console::style(tilde_path(&wt.path)).for_stderr().cyan()
                         ));
                         report.local.worktrees.push(WorktreeEntry {
                             path: path_string(&wt.path),
@@ -1227,7 +1239,10 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                     continue;
                 }
                 if opts.dry_run {
-                    ui.dry_run(&format!("Would delete local branch '{branch}'."));
+                    ui.dry_run(&format!(
+                        "Would delete local branch {}.",
+                        console::style(branch).for_stderr().cyan()
+                    ));
                     branch_status.insert(branch.clone(), ItemStatus::DryRun);
                     continue;
                 }
@@ -1359,8 +1374,9 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                 })
                 .collect();
             ui.heading(&format!(
-                "Found {} merged remote branch(es) on '{remote}':",
-                merged.len()
+                "Found {} merged remote branch(es) on {}:",
+                merged.len(),
+                console::style(remote).for_stderr().cyan()
             ));
             ui.bullet_list(&display);
 
@@ -1391,7 +1407,12 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                     continue;
                 }
                 let status = if opts.dry_run {
-                    ui.dry_run(&format!("Would delete '{remote}/{branch}'."));
+                    ui.dry_run(&format!(
+                        "Would delete {}.",
+                        console::style(format!("{remote}/{branch}"))
+                            .for_stderr()
+                            .cyan()
+                    ));
                     ItemStatus::DryRun
                 } else {
                     let result = ui.spinner(&format!("Deleting {remote}/{branch}…"), || {
@@ -1479,7 +1500,9 @@ fn deletion_remotes(
         for remote in &opts.remotes {
             anyhow::ensure!(
                 available.contains(remote),
-                "unknown remote '{remote}'; run `git remote` to list available remotes"
+                Message::new("unknown remote ")
+                    .value(remote)
+                    .text("; run `git remote` to list available remotes")
             );
             // Repeated names must not cause duplicate deletion attempts.
             if !selected.contains(remote) {
@@ -1533,8 +1556,8 @@ impl WorktreeGuard<'_> {
     fn skip_message(self, wt: &Worktree, min_age: MinAge, min_size: Size) -> String {
         match self {
             Self::Busy(process) => format!(
-                "  Skipping busy worktree '{}': pid {} ({}) is still running. Stop it, or use --force to remove anyway.",
-                tilde_path(&wt.path),
+                "  Skipping busy worktree {}: pid {} ({}) is still running. Stop it, or use --force to remove anyway.",
+                console::style(tilde_path(&wt.path)).for_stderr().cyan(),
                 process.pid,
                 process.comm
             ),
@@ -1581,20 +1604,20 @@ fn format_locked_skip_message(wt: &Worktree) -> String {
                 && pid::pid_is_alive(pid) == Some(true)
             {
                 return format!(
-                    "  Skipping locked worktree '{}' (branch: {branch_label}): \
+                    "  Skipping locked worktree {} (branch: {branch_label}): \
                      owner (pid {pid}) is still running ({reason}).",
-                    tilde_path(&wt.path)
+                    console::style(tilde_path(&wt.path)).for_stderr().cyan()
                 );
             }
             format!(
-                "  Skipping locked worktree '{}' (branch: {branch_label}): {reason}",
-                tilde_path(&wt.path)
+                "  Skipping locked worktree {} (branch: {branch_label}): {reason}",
+                console::style(tilde_path(&wt.path)).for_stderr().cyan()
             )
         }
         None => {
             format!(
-                "  Skipping locked worktree '{}' (branch: {branch_label}).",
-                tilde_path(&wt.path)
+                "  Skipping locked worktree {} (branch: {branch_label}).",
+                console::style(tilde_path(&wt.path)).for_stderr().cyan()
             )
         }
     }
@@ -1634,18 +1657,18 @@ fn resolve_stale_lock(
 
     if dry_run {
         ui.dry_run(&format!(
-            "Would unlock stale lock on worktree '{}' (branch: {branch_label}): \
+            "Would unlock stale lock on worktree {} (branch: {branch_label}): \
              pid {pid} is no longer running (reason: {reason}).",
-            tilde_path(&wt.path)
+            console::style(tilde_path(&wt.path)).for_stderr().cyan()
         ));
     } else if let Err(err) = git.worktree_unlock(&wt.path) {
         fail_path(ui, report, "unlock", &wt.path, &err);
         return None; // couldn't unlock: stays guarded as locked
     } else {
         ui.muted(&format!(
-            "Unlocked stale lock on worktree '{}' (branch: {branch_label}): \
+            "Unlocked stale lock on worktree {} (branch: {branch_label}): \
              pid {pid} is no longer running (reason: {reason}).",
-            tilde_path(&wt.path)
+            console::style(tilde_path(&wt.path)).for_stderr().cyan()
         ));
     }
 
@@ -1666,8 +1689,8 @@ fn resolve_stale_lock(
 fn format_too_young_skip_message(wt: &Worktree, min_age: MinAge) -> String {
     let branch_label = wt.branch.as_deref().unwrap_or("detached");
     format!(
-        "  Skipping recent worktree '{}' (branch: {branch_label}): changed less than {min_age} ago.",
-        tilde_path(&wt.path)
+        "  Skipping recent worktree {} (branch: {branch_label}): changed less than {min_age} ago.",
+        console::style(tilde_path(&wt.path)).for_stderr().cyan()
     )
 }
 
@@ -1675,8 +1698,8 @@ fn format_too_young_skip_message(wt: &Worktree, min_age: MinAge) -> String {
 fn format_too_small_skip_message(wt: &Worktree, min_size: Size) -> String {
     let branch_label = wt.branch.as_deref().unwrap_or("detached");
     format!(
-        "  Skipping small worktree '{}' (branch: {branch_label}): smaller than {min_size}.",
-        tilde_path(&wt.path)
+        "  Skipping small worktree {} (branch: {branch_label}): smaller than {min_size}.",
+        console::style(tilde_path(&wt.path)).for_stderr().cyan()
     )
 }
 
@@ -1706,8 +1729,9 @@ fn remove_worktree(
     } else if orphan {
         anyhow::ensure!(
             !git.orphan_worktree_dirty(&wt.path, ignore_locks)?,
-            "Worktree '{}' changed; inspect it before using --force",
-            wt.path.display()
+            Message::new("Worktree ")
+                .value(wt.path.display())
+                .text(" changed; inspect it before using --force")
         );
         // Missing HEAD requires force even for an unchanged orphan checkout.
         true
@@ -1715,8 +1739,9 @@ fn remove_worktree(
         let changes = git.worktree_changes(&wt.path, ignore_locks)?;
         anyhow::ensure!(
             !changes.dirty,
-            "Worktree '{}' changed; inspect it before using --force",
-            wt.path.display()
+            Message::new("Worktree ")
+                .value(wt.path.display())
+                .text(" changed; inspect it before using --force")
         );
         changes.changed
     };

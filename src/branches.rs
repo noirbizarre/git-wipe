@@ -15,6 +15,7 @@ use globset::{Glob, GlobSet, GlobSetBuilder};
 use crate::config::Config;
 use crate::forge::{ForgeOutcome, ForgeSource, RequestState};
 use crate::git::Git;
+use crate::message::Message;
 use crate::parallel;
 
 /// Build a `GlobSet` from a list of glob patterns.
@@ -183,7 +184,7 @@ pub struct Merged {
     /// forge, outage, unsupported remote) git alone judged.
     pub forge_answered: bool,
     /// One message per distinct merge-detection failure.
-    pub warnings: Vec<String>,
+    pub warnings: Vec<Message>,
 }
 
 /// A branch to probe: the name reported back to the caller, and the ref handed
@@ -217,7 +218,7 @@ fn forge_pass(
     }
 
     let mut resolved: HashMap<String, RequestState> = HashMap::new();
-    let mut unsupported: Vec<String> = Vec::new();
+    let mut unsupported: Vec<Message> = Vec::new();
     let mut answered = false;
 
     for remote in remotes {
@@ -236,9 +237,13 @@ fn forge_pass(
             ForgeOutcome::Unsupported(reason) => unsupported.push(reason),
             ForgeOutcome::Unavailable(error) => {
                 answered = true;
-                found.warnings.push(format!(
-                    "Forge unavailable ({error}); falling back to git for '{remote}'."
-                ));
+                found.warnings.push(
+                    Message::new(format!(
+                        "Forge unavailable ({error}); falling back to git for "
+                    ))
+                    .value(remote)
+                    .text("."),
+                );
             }
             // A cached outage must not become a successful negative verdict.
             ForgeOutcome::PreviouslyUnavailable => answered = true,
@@ -247,8 +252,8 @@ fn forge_pass(
 
     if !answered && forge.take_selection_warning() {
         found.warnings.push(match unsupported.first() {
-            Some(reason) => format!("Forge merge detection skipped: {reason}."),
-            None => "Forge merge detection skipped: no supported repository to ask; set --forge-repo to a remote or repository URL.".to_string(),
+            Some(reason) => Message::new("Forge merge detection skipped: ").append(reason).text("."),
+            None => "Forge merge detection skipped: no supported repository to ask; set --forge-repo to a remote or repository URL.".into(),
         });
     }
 
@@ -377,7 +382,7 @@ fn run_strategies(
                 reported = true;
                 found
                     .warnings
-                    .push(format!("Merge detection partially failed: {failure}"));
+                    .push(format!("Merge detection partially failed: {failure}").into());
             }
             if merged && seen.insert(name.clone()) {
                 found.candidates.push(name.clone());
@@ -427,7 +432,7 @@ pub fn find_merged_local(
             ),
             Err(e) => found
                 .warnings
-                .push(format!("Forge merge detection skipped: {e}.")),
+                .push(format!("Forge merge detection skipped: {e}.").into()),
         }
     }
 
@@ -532,7 +537,7 @@ pub fn find_merged_remote(
             ),
             Err(e) => found
                 .warnings
-                .push(format!("Forge merge detection skipped: {e}.")),
+                .push(format!("Forge merge detection skipped: {e}.").into()),
         }
     }
 
@@ -2308,7 +2313,7 @@ mod tests {
         let filter = filter_for(&git, &protected_main())?;
         let offline = find_merged_local(&git, &filter, Effort::Standard, TEST_JOBS, None)?;
 
-        let forge = FakeForge::failing(ForgeOutcome::Unsupported("odd host".to_string()));
+        let forge = FakeForge::failing(ForgeOutcome::Unsupported("odd host".into()));
         let found = find_merged_local(&git, &filter, Effort::Standard, TEST_JOBS, Some(&forge))?;
         assert_eq!(found.candidates, offline.candidates);
         assert_eq!(found.warnings.len(), 1);
@@ -2362,7 +2367,7 @@ mod tests {
         );
 
         // Remote-only scans must surface unsupported selection too.
-        let unsupported = FakeForge::failing(ForgeOutcome::Unsupported("odd".to_string()));
+        let unsupported = FakeForge::failing(ForgeOutcome::Unsupported("odd".into()));
         let found = find_merged_remote(
             &git,
             &filter,

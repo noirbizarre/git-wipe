@@ -2,11 +2,12 @@
 
 use std::collections::HashSet;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 
 use super::{ForgeSetting, identify};
 use crate::branches::{Filter, resolve_merge_targets};
 use crate::git::Git;
+use crate::message::Message;
 
 /// Resolve explicit selectors or infer the destinations of protected branches.
 /// No network access is needed: tracking configuration survives missing refs.
@@ -36,11 +37,14 @@ pub fn select_repositories(
     if let Some(selectors) = explicit {
         for selector in selectors {
             let url = url_for(selector)?;
-            identify(setting, &url).map_err(anyhow::Error::msg).with_context(|| {
-                format!(
-                    "invalid forge repository '{selector}': use an existing remote name or repository URL \
-                     in --forge-repo / wipe.forgerepo; set --forge=<kind> for a self-hosted forge"
-                )
+            identify(setting, &url).map_err(|err| {
+                Message::new("invalid forge repository ")
+                    .value(selector)
+                    .text(
+                        ": use an existing remote name or repository URL \
+                     in --forge-repo / wipe.forgerepo; set --forge=<kind> for a self-hosted forge",
+                    )
+                    .context(err.into())
             })?;
             candidates.push(selector.clone());
         }
@@ -73,7 +77,7 @@ pub fn select_repositories(
     let mut selected = Vec::new();
     for selector in candidates {
         let (kind, project) =
-            identify(setting, &url_for(&selector)?).map_err(anyhow::Error::msg)?;
+            identify(setting, &url_for(&selector)?).map_err(anyhow::Error::new)?;
         // SSH and HTTPS aliases share answers; distinct web ports do not.
         if seen.insert((kind.to_string(), project.authority, project.path)) {
             selected.push(selector);
