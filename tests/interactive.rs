@@ -890,6 +890,7 @@ fn setup_preserves_editable_defaults_and_accepts_empty_patterns() {
         let dir = init_repo();
         configure(&dir);
         git(&dir, &["config", "wipe.forge", forge_default]);
+        git(&dir, &["config", "wipe.ignorelocks", "false"]);
         git(&dir, &["config", "--add", "wipe.protected", "release/*"]);
         git(&dir, &["config", "wipe.ignore", "wip/*"]);
         git(
@@ -928,7 +929,8 @@ fn setup_preserves_editable_defaults_and_accepts_empty_patterns() {
             "main\nrelease/*\n"
         );
         let config = git(&dir, &["config", "--get-regexp", "^wipe\\."]);
-        assert!(!config.contains("wipe.ignore"), "{config}");
+        assert!(config.contains("wipe.ignorelocks false"), "{config}");
+        assert!(!config.contains("wipe.ignore "), "{config}");
         assert!(
             config.contains(&format!("wipe.forge {forge_default}")),
             "{config}"

@@ -241,8 +241,8 @@ Statuses combine, and are rendered most-actionable first:
 | `pr-closed` | Closed without merging according to the forge (only with `--forge`); eligible for the same cleanup as `pr-merged` |
 | `gone` | The configured upstream no longer exists |
 | `unmerged` | Holds commits absent from every merge target |
-| `dirty` | The working tree has uncommitted changes |
-| `clean` | The working tree has no uncommitted change |
+| `dirty` | The working tree has uncommitted changes beyond ignored lock files and session markers |
+| `clean` | The working tree has no changes beyond ignored lock files and session markers |
 
 `merged` (or `pr-merged`/`pr-closed`) and `unmerged` are exclusive, as are `clean` and
 `dirty`. `--merged` keeps Git-merged, `pr-merged` and `pr-closed` entries. A branch
@@ -456,11 +456,50 @@ to the repository-local `.git/config`:
 | `noRemote` | bool | Disable remote-deletion proposals without disabling fetching or local cleanup. Defaults to `false`; repeatable `--remote <NAME>` overrides it for one run |
 | `forgeRepo` | multi-value | Remote names or repository URLs to query for merged or closed requests. Omit to infer from protected branches' tracking remotes; repeat `--forge-repo` to override the list |
 | `worktrunk` | bool (`true`/`false`, `yes`/`no`, `on`/`off`, `1`/`0`) | Enable/disable [worktrunk](https://worktrunk.dev) for worktree removal. When omitted, auto-detects (see below) |
+| `ignorelocks` | bool | Ignore dependency lock-file changes when classifying dirtiness. Defaults to `true`; `--no-ignore-locks` disables it for cleanup and `status` |
 | `effort` | `1`-`3` | How thorough merge detection should be. Defaults to `2`; `--effort` overrides it |
 | `minage` | duration | Minimum age a worktree must have before it may be removed, e.g. `30s`, `2h`, `7d`. Defaults to `0s` (no guard); `--min-age` overrides it |
 | `minsize` | size | Minimum on-disk size a worktree must have before it may be removed, e.g. `512B`, `100K`, `100M`, `2G`. Defaults to `0B` (no guard); `--min-size` overrides it |
 | `jobs` | integer >= 1 | How many read-only git probes analysis may run at once. Defaults to the CPU count; `--jobs` overrides it, `--verbose` forces `1` |
 | `forge` | `true`, `false` or a forge name | Ask the forge about merged or closed pull/merge requests before trying git (see [Forge detection](#forge-detection)). `true` (also `on`, `yes`, `1`, `auto`) identifies the forge from each remote URL; `false` (also `off`, `no`, `0`) disables it; `github`, `gitlab`, `gitea`, `forgejo` (or its alias `codeberg`) forces a kind for self-hosted instances whose host name does not give it away. Off when omitted; `--forge` enables it and `--no-forge` disables it |
+
+### Dependency lock files and session markers
+
+By default, dependency lock-file churn alone does not make a worktree dirty. Cleanup and `status`
+use this built-in list of exact, case-sensitive filenames, matched at any directory depth:
+
+```text
+package-lock.json  npm-shrinkwrap.json  yarn.lock       pnpm-lock.yaml
+bun.lockb          bun.lock             composer.lock   Gemfile.lock
+Cargo.lock         poetry.lock          uv.lock         Pipfile.lock
+go.sum             flake.lock           gradle.lockfile packages.lock.json
+mise.lock
+```
+
+This is a filename list, not a glob list: `notes.lock` and `Cargo.lock.backup` still count as real changes.
+Staged, unstaged, deleted and untracked lock files are ignored. Any other edit keeps the worktree dirty;
+conflicts and submodule changes always count. Renames must have ignorable filenames at both ends.
+The `.qwen-session` agent session marker is always ignored, even when lock-file filtering is disabled.
+
+An otherwise eligible worktree containing only ignored changes can be removed without `--force`;
+those changes are discarded along with the worktree. Other guards, including `--min-age`, still apply.
+Lock-file and session-marker mtimes still contribute to the worktree's age.
+
+```sh
+# Count dependency lock changes as dirty for this invocation
+git wipe --no-ignore-locks
+git wipe status --no-ignore-locks
+
+# Store the preference (accepts the usual Git boolean spellings)
+git wipe config set ignorelocks false
+# Equivalent: git config wipe.ignorelocks false
+
+# Restore the default
+git wipe config unset ignorelocks
+```
+
+Precedence is CLI, then `wipe.ignorelocks` in Git configuration, then the enabled default.
+The setting is a boolean; it does not customize the built-in filename list.
 
 ### Remote deletion preferences
 
@@ -689,7 +728,7 @@ When re-run on an already configured repository, every step is pre-filled from
 the current settings (protected branches and patterns, ignored patterns,
 remotes, worktrunk and forge), so pressing Enter at each step saves the same
 configuration. Settings the wizard does not ask about (`effort`, `minage`,
-`minsize`, `jobs`) are kept as they are.
+`minsize`, `jobs`, `ignorelocks`) are kept as they are.
 
 ## How it works
 
@@ -793,7 +832,8 @@ CLI flags:
    with a deleted upstream, and orphan worktrees (worktrees whose branch no
    longer exists locally). Orphan worktrees default to unselected.
    Without a forge, merged and deleted-upstream branches default to selected,
-   except those whose worktree has uncommitted changes. When the forge is
+   except those whose worktree has meaningful uncommitted changes (see
+   [lock-file exclusions](#dependency-lock-files-and-session-markers)). When the forge is
    consulted and answers, it is the authority: only `pr-merged` and `pr-closed` branches
    default to selected (locally and on remotes), and branches found by git
    alone are listed unchecked. If the forge cannot be reached, the
@@ -807,7 +847,8 @@ CLI flags:
    nothing else: interactively it pre-selects every entry (each can still be
    unchecked), and under `--yes` it force-removes them all without prompting.
    `--yes` on its own — including via `--json` — skips them, so a
-   non-interactive run never destroys uncommitted work. Separately, a selected branch whose
+   non-interactive run preserves authored changes while discarding ignored lock-file churn and session markers.
+   Separately, a selected branch whose
    worktree is clean but whose commits are unreachable from any merge target
    is force-deleted automatically, with an informational line rather than a
    prompt. That check only runs when worktrunk is enabled; a dirty worktree

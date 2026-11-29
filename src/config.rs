@@ -74,7 +74,7 @@ pub fn validate_value(key: &str, value: &str) -> Result<()> {
                 );
             }
         }
-        "worktrunk" | "noremote" => {
+        "worktrunk" | "noremote" | "ignorelocks" => {
             parse_bool(value)?;
         }
         "effort" => {
@@ -94,7 +94,7 @@ pub fn validate_value(key: &str, value: &str) -> Result<()> {
         }
         _ => anyhow::bail!(
             "unknown key '{key}', expected one of: protected, ignore, remote, worktrunk, \
-             noRemote, effort, minage, minsize, jobs, forge, forgeRepo"
+             noRemote, ignorelocks, effort, minage, minsize, jobs, forge, forgeRepo"
         ),
     }
     Ok(())
@@ -114,6 +114,8 @@ pub struct Config {
     /// Disable remote deletion without changing fetch selection.
     /// Explicit false can override an inherited global true.
     pub no_remote: Option<bool>,
+    /// `None` enables the built-in dependency lock-file exclusions.
+    pub ignore_locks: Option<bool>,
     /// Whether to use worktrunk (wt) for worktree removal.
     /// `None` means auto-detect from worktrunk config presence.
     pub worktrunk: Option<bool>,
@@ -150,6 +152,7 @@ impl Default for Config {
             ignore: Vec::new(),
             remotes: None,
             no_remote: None,
+            ignore_locks: None,
             worktrunk: None,
             effort: None,
             min_age: None,
@@ -183,6 +186,10 @@ impl Config {
         let no_remote = git
             .config_get_bool(&format!("{SECTION}.noRemote"))
             .with_context(|| format!("invalid {SECTION}.noRemote in git config"))?;
+
+        let ignore_locks = git
+            .config_get_bool(&format!("{SECTION}.ignorelocks"))
+            .with_context(|| format!("invalid {SECTION}.ignorelocks in git config"))?;
 
         let worktrunk = git
             .config_get(&format!("{SECTION}.worktrunk"))?
@@ -228,6 +235,7 @@ impl Config {
             ignore,
             remotes,
             no_remote,
+            ignore_locks,
             worktrunk,
             effort,
             min_age,
@@ -273,6 +281,15 @@ impl Config {
                 if value { "true" } else { "false" },
             )?,
             None => git.config_unset_all(&format!("{SECTION}.noRemote"))?,
+        }
+
+        // Explicit false must survive saving and setup reruns.
+        match self.ignore_locks {
+            Some(value) => git.config_set(
+                &format!("{SECTION}.ignorelocks"),
+                if value { "true" } else { "false" },
+            )?,
+            None => git.config_unset_all(&format!("{SECTION}.ignorelocks"))?,
         }
 
         // Worktrunk integration (optional)
@@ -475,6 +492,7 @@ impl Config {
             remotes,
             no_remote,
             worktrunk,
+            ignore_locks: existing.as_ref().and_then(|c| c.ignore_locks),
             effort: existing.as_ref().and_then(|c| c.effort),
             min_age: existing.as_ref().and_then(|c| c.min_age),
             min_size: existing.as_ref().and_then(|c| c.min_size),
@@ -661,6 +679,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ignore_locks_roundtrips_absence_and_both_boolean_values() -> Result<()> {
+        let (_dir, git) = crate::test_helpers::init_repo()?;
+        for ignore_locks in [None, Some(false), Some(true), None] {
+            Config {
+                ignore_locks,
+                ..Config::default()
+            }
+            .save(&git)?;
+            assert_eq!(Config::try_load(&git)?.unwrap().ignore_locks, ignore_locks);
+        }
+        for (value, expected) in [("yes", true), ("off", false), ("1", true), ("0", false)] {
+            validate_value("ignorelocks", value)?;
+            git.config_set("wipe.ignorelocks", value)?;
+            assert_eq!(
+                Config::try_load(&git)?.unwrap().ignore_locks,
+                Some(expected)
+            );
+        }
+        assert!(validate_value("ignorelocks", "*.lock").is_err());
+        git.config_set("wipe.ignorelocks", "invalid")?;
+        assert!(Config::try_load(&git).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn preview_setup_preserves_configuration_and_live_setup_saves_answers() -> Result<()> {
         let (dir, git) = crate::test_helpers::init_repo()?;
         let path = dir.path().join(".git/config");
@@ -752,6 +795,7 @@ mod tests {
             remotes: Some(vec!["origin".to_string()]),
             no_remote: None,
             worktrunk: None,
+            ignore_locks: None,
             effort: None,
             min_age: None,
             min_size: None,
@@ -778,6 +822,7 @@ mod tests {
             remotes: None,
             no_remote: None,
             worktrunk: None,
+            ignore_locks: None,
             effort: None,
             min_age: None,
             min_size: None,
@@ -827,6 +872,7 @@ mod tests {
             remotes: None,
             no_remote: None,
             worktrunk: None,
+            ignore_locks: None,
             effort: None,
             min_age: None,
             min_size: None,
@@ -851,6 +897,7 @@ mod tests {
             remotes: None,
             no_remote: None,
             worktrunk: None,
+            ignore_locks: None,
             effort: None,
             min_age: None,
             min_size: None,
@@ -875,6 +922,7 @@ mod tests {
             remotes: None,
             no_remote: None,
             worktrunk: None,
+            ignore_locks: None,
             effort: None,
             min_age: None,
             min_size: None,
@@ -890,6 +938,7 @@ mod tests {
             remotes: None,
             no_remote: None,
             worktrunk: None,
+            ignore_locks: None,
             effort: None,
             min_age: None,
             min_size: None,
@@ -914,6 +963,7 @@ mod tests {
             remotes: Some(vec!["origin".to_string()]),
             no_remote: None,
             worktrunk: Some(true),
+            ignore_locks: None,
             effort: None,
             min_age: None,
             min_size: None,
@@ -929,6 +979,7 @@ mod tests {
             remotes: Some(vec!["upstream".to_string()]),
             no_remote: None,
             worktrunk: Some(false),
+            ignore_locks: None,
             effort: None,
             min_age: None,
             min_size: None,
@@ -1073,6 +1124,7 @@ mod tests {
             remotes: None,
             no_remote: None,
             worktrunk: Some(true),
+            ignore_locks: None,
             effort: None,
             min_age: None,
             min_size: None,
@@ -1092,6 +1144,7 @@ mod tests {
             remotes: None,
             no_remote: None,
             worktrunk: Some(false),
+            ignore_locks: None,
             effort: None,
             min_age: None,
             min_size: None,
@@ -1111,6 +1164,7 @@ mod tests {
             remotes: None,
             no_remote: None,
             worktrunk: None,
+            ignore_locks: None,
             effort: None,
             min_age: None,
             min_size: None,
@@ -1135,6 +1189,7 @@ mod tests {
             remotes: None,
             no_remote: None,
             worktrunk: None,
+            ignore_locks: None,
             effort: None,
             min_age: None,
             min_size: None,

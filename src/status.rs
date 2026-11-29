@@ -87,6 +87,7 @@ pub struct Row {
 /// Inputs resolved by `main` before the scan starts.
 #[derive(Debug, Clone, Copy)]
 pub struct StatusOptions {
+    pub no_ignore_locks: bool,
     pub effort: Effort,
     pub jobs: usize,
     /// `--min-age`: list only entries at least this old. Zero disables it.
@@ -167,8 +168,17 @@ pub fn scan(
     let targets = resolve_merge_targets(git, filter)?;
 
     // Read-only probes, overlapped: each is a git invocation waiting on I/O.
-    let dirty: Vec<Result<bool>> =
-        parallel::map(&worktrees, opts.jobs, |_, wt| git.worktree_dirty(&wt.path));
+    let dirty: Vec<Result<bool>> = parallel::map(&worktrees, opts.jobs, |_, wt| {
+        if wt
+            .branch
+            .as_ref()
+            .is_some_and(|b| !live.contains(b.as_str()))
+        {
+            git.orphan_worktree_dirty(&wt.path, !opts.no_ignore_locks)
+        } else {
+            git.worktree_dirty(&wt.path, !opts.no_ignore_locks)
+        }
+    });
     let ages: Vec<Option<Duration>> =
         parallel::map(&worktrees, opts.jobs, |_, wt| worktree_age(git, wt));
     // Sizing walks each worktree's directory tree, so it is skipped entirely
@@ -558,6 +568,7 @@ mod tests {
 
     fn opts() -> StatusOptions {
         StatusOptions {
+            no_ignore_locks: false,
             effort: Effort::default(),
             jobs: 1,
             min_age: MinAge::default(),

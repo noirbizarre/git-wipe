@@ -56,6 +56,8 @@ pub struct CleanerOptions {
     /// Force-remove dirty worktrees (those with uncommitted changes). It drives
     /// the forced-removal prompt and nothing else.
     pub force: bool,
+    /// Negative polarity keeps derived defaults consistent with default-on filtering.
+    pub no_ignore_locks: bool,
     pub dry_run: bool,
     pub no_fetch: bool,
     pub no_pull: bool,
@@ -146,6 +148,7 @@ fn dirty_branches(
     young: &HashSet<PathBuf>,
     small: &HashSet<PathBuf>,
     jobs: usize,
+    ignore_locks: bool,
 ) -> (HashSet<String>, Vec<String>) {
     let to_probe: Vec<(&String, &Worktree)> = candidates
         .iter()
@@ -153,7 +156,7 @@ fn dirty_branches(
         .filter(|(_, wt)| worktree_guard(wt, young, small).is_none())
         .collect();
     let probes = parallel::map(&to_probe, jobs, |_, (_, wt)| {
-        git.worktree_dirty(&wt.path)
+        git.worktree_dirty(&wt.path, ignore_locks)
             .map_err(|e| format!("Could not check status of '{}': {e}", tilde_path(&wt.path)))
     });
 
@@ -648,8 +651,15 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
             let dirty_set: HashSet<String> = if opts.yes || opts.no_worktrees || forge_decided {
                 HashSet::new()
             } else {
-                let (dirty, warnings) =
-                    dirty_branches(git, &candidates, &wt_map, &young, &small, opts.jobs);
+                let (dirty, warnings) = dirty_branches(
+                    git,
+                    &candidates,
+                    &wt_map,
+                    &young,
+                    &small,
+                    opts.jobs,
+                    !opts.no_ignore_locks,
+                );
                 for message in &warnings {
                     warn(ui, &mut report, message);
                 }
@@ -797,7 +807,7 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
 
             let scans = parallel::map(&to_scan, opts.jobs, |_, (branch, wt)| {
                 let mut warnings = Vec::new();
-                let dirty = match git.worktree_dirty(&wt.path) {
+                let dirty = match git.worktree_dirty(&wt.path, !opts.no_ignore_locks) {
                     Ok(v) => v,
                     Err(e) => {
                         warnings.push(format!(
@@ -997,6 +1007,8 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                                         opts.use_worktrunk,
                                         force,
                                         force_delete,
+                                        !opts.no_ignore_locks,
+                                        false,
                                     )
                                 },
                             );
@@ -1040,7 +1052,7 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                     }
                     // A missing branch ref says nothing about uncommitted
                     // files. Failed inspection must never authorize removal.
-                    let dirty = match git.orphan_worktree_dirty(&wt.path) {
+                    let dirty = match git.orphan_worktree_dirty(&wt.path, !opts.no_ignore_locks) {
                         Ok(dirty) => dirty,
                         Err(err) => {
                             warn(
@@ -1111,10 +1123,17 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                     } else {
                         let result = ui.spinner(
                             &format!("Removing worktree {}…", tilde_path(&wt.path)),
-                            // Git sees a missing HEAD as dirty even when the
-                            // reflog comparison above proved the files clean.
-                            // Authorization has already been enforced here.
-                            || remove_worktree(git, wt, opts.use_worktrunk, true, false),
+                            || {
+                                remove_worktree(
+                                    git,
+                                    wt,
+                                    opts.use_worktrunk,
+                                    force,
+                                    false,
+                                    !opts.no_ignore_locks,
+                                    true,
+                                )
+                            },
                         );
                         let status = match result {
                             Ok(()) => {
@@ -1640,7 +1659,30 @@ fn remove_worktree(
     use_worktrunk: bool,
     force: bool,
     force_delete: bool,
+    ignore_locks: bool,
+    orphan: bool,
 ) -> Result<()> {
+    // Recheck immediately before automatic force: a prior clean scan is not authorization
+    // to discard an edit made while the user was answering prompts.
+    let force = if force {
+        true
+    } else if orphan {
+        anyhow::ensure!(
+            !git.orphan_worktree_dirty(&wt.path, ignore_locks)?,
+            "Worktree '{}' changed; inspect it before using --force",
+            wt.path.display()
+        );
+        // Missing HEAD requires force even for an unchanged orphan checkout.
+        true
+    } else {
+        let changes = git.worktree_changes(&wt.path, ignore_locks)?;
+        anyhow::ensure!(
+            !changes.dirty,
+            "Worktree '{}' changed; inspect it before using --force",
+            wt.path.display()
+        );
+        changes.changed
+    };
     if use_worktrunk {
         // `wt remove` takes a branch or a path in the same slot; fall back to
         // the path for detached-HEAD worktrees and orphans.
@@ -1683,6 +1725,7 @@ mod tests {
             ignore: Vec::new(),
             remotes: None,
             no_remote: None,
+            ignore_locks: None,
             worktrunk: None,
             effort: None,
             min_age: None,
@@ -1697,6 +1740,7 @@ mod tests {
         CleanerOptions {
             yes: true,
             force: false,
+            no_ignore_locks: false,
             dry_run: false,
             no_fetch: true,
             no_pull: true,
@@ -1714,6 +1758,28 @@ mod tests {
             forge: ForgeSetting::Off,
             forge_repos: None,
         }
+    }
+
+    #[test]
+    fn removal_rechecks_for_real_edits_before_automatic_force() -> Result<()> {
+        let (_dir, git, path) = crate::test_helpers::init_repo_with_locked_worktree()?;
+        let path = PathBuf::from(path);
+        git.worktree_unlock(&path)?;
+        std::fs::write(path.join("mise.lock"), "churn")?;
+        assert!(!git.worktree_dirty(&path, true)?);
+        let wt = git
+            .worktree_list()?
+            .into_iter()
+            // Git resolves macOS temp-directory aliases differently from tempfile.
+            .find(|wt| wt.branch.as_deref() == Some("feature/locked-wt"))
+            .expect("fixture branch should have a registered worktree");
+        std::fs::write(path.join("authored.txt"), "keep me")?;
+        assert!(remove_worktree(&git, &wt, false, false, false, true, false).is_err());
+        assert_eq!(
+            std::fs::read_to_string(path.join("authored.txt"))?,
+            "keep me"
+        );
+        Ok(())
     }
 
     #[test]
@@ -1784,6 +1850,7 @@ mod tests {
             ignore: Vec::new(),
             remotes: Some(vec!["broken".to_string()]),
             no_remote: None,
+            ignore_locks: None,
             worktrunk: None,
             effort: None,
             min_age: None,
@@ -1796,6 +1863,7 @@ mod tests {
         let opts = CleanerOptions {
             yes: true,
             force: false,
+            no_ignore_locks: false,
             dry_run: false,
             no_fetch: false,
             no_pull: true,
@@ -1912,7 +1980,7 @@ mod tests {
             .to_vec();
 
         let (found, warnings) =
-            dirty_branches(&git, &candidates, &wt_map, &young, &HashSet::new(), 2);
+            dirty_branches(&git, &candidates, &wt_map, &young, &HashSet::new(), 2, true);
 
         assert_eq!(found, HashSet::from(["dirty".to_string()]));
         assert!(warnings.is_empty(), "{warnings:?}");
@@ -1933,6 +2001,7 @@ mod tests {
             &HashSet::new(),
             &HashSet::new(),
             1,
+            true,
         );
 
         assert!(found.is_empty());
@@ -2123,6 +2192,7 @@ mod tests {
 
         let config_with = Config {
             no_remote: None,
+            ignore_locks: None,
             protected: vec!["main".to_string()],
             ignore: Vec::new(),
             remotes: Some(vec!["origin".to_string(), "upstream".to_string()]),
@@ -2142,6 +2212,7 @@ mod tests {
             ignore: Vec::new(),
             remotes: None,
             no_remote: None,
+            ignore_locks: None,
             worktrunk: None,
             effort: None,
             min_age: None,
@@ -3531,6 +3602,7 @@ mod tests {
             ignore: Vec::new(),
             remotes: None,
             no_remote: None,
+            ignore_locks: None,
             worktrunk: None,
             effort: None,
             min_age: None,

@@ -12,6 +12,88 @@ use std::process::Command;
 
 use anyhow::{Context, Result};
 
+/// Physical changes still require force even when cleanup may discard them.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct WorktreeChanges {
+    pub dirty: bool,
+    pub changed: bool,
+}
+
+const LOCK_FILES: &[&[u8]] = &[
+    b"package-lock.json",
+    b"npm-shrinkwrap.json",
+    b"yarn.lock",
+    b"pnpm-lock.yaml",
+    b"bun.lockb",
+    b"bun.lock",
+    b"composer.lock",
+    b"Gemfile.lock",
+    b"Cargo.lock",
+    b"poetry.lock",
+    b"uv.lock",
+    b"Pipfile.lock",
+    b"go.sum",
+    b"flake.lock",
+    b"gradle.lockfile",
+    b"packages.lock.json",
+    b"mise.lock",
+];
+
+fn disposable_path(path: &[u8], ignore_locks: bool) -> bool {
+    // Git paths always use '/', even on Windows; never decode arbitrary filename bytes.
+    let name = path.rsplit(|b| *b == b'/').next().unwrap_or(path);
+    name == b".qwen-session" || (ignore_locks && LOCK_FILES.contains(&name))
+}
+
+fn inspect_status(out: &[u8], ignore_locks: bool) -> Result<WorktreeChanges> {
+    anyhow::ensure!(
+        out.is_empty() || out.ends_with(&[0]),
+        "Truncated worktree status; inspect the worktree before removal"
+    );
+    let mut changes = WorktreeChanges::default();
+    let mut records = out.split(|b| *b == 0);
+    while let Some(record) = records.next() {
+        // V2 permits informational headers; they are not filesystem changes.
+        if record.is_empty() || record.starts_with(b"# ") {
+            continue;
+        }
+        changes.changed = true;
+        let ignored = match record[0] {
+            b'?' => {
+                anyhow::ensure!(record.starts_with(b"? "), "Invalid untracked status record");
+                disposable_path(&record[2..], ignore_locks)
+            }
+            b'1' | b'2' => {
+                // V2 exposes gitlink modes and submodule state, which must never be discarded.
+                let count = if record[0] == b'1' { 9 } else { 10 };
+                let fields: Vec<_> = record.splitn(count, |b| *b == b' ').collect();
+                anyhow::ensure!(fields.len() == count, "Invalid tracked status record");
+                let ordinary =
+                    fields[2] == b"N..." && !fields[3..6].contains(&b"160000".as_slice());
+                let destination = disposable_path(fields[count - 1], ignore_locks);
+                let source = if record[0] == b'2' {
+                    // Rename/copy records carry a second NUL-delimited path; protect both ends.
+                    let source = records
+                        .next()
+                        .filter(|p| !p.is_empty())
+                        .context("Missing rename source in worktree status")?;
+                    disposable_path(source, ignore_locks)
+                } else {
+                    true
+                };
+                ordinary && destination && source
+            }
+            // Unmerged paths are never disposable, regardless of their filename.
+            b'u' => false,
+            _ => anyhow::bail!(
+                "Unrecognized worktree status record; inspect the worktree before removal"
+            ),
+        };
+        changes.dirty |= !ignored;
+    }
+    Ok(changes)
+}
+
 /// Classification of a failing git/external command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GitErrorKind {
@@ -984,18 +1066,34 @@ impl Git {
 
     /// Check whether the worktree at `path` has untracked or uncommitted changes.
     ///
-    /// Runs `git status --porcelain` from `path`; a non-empty output means
-    /// the worktree is dirty.
-    pub fn worktree_dirty(&self, path: &Path) -> Result<bool> {
-        let out = self.in_dir(path).status_porcelain()?;
-        Ok(!out.trim().is_empty())
+    /// Dependency locks are disposable by default; agent session markers always are.
+    pub fn worktree_dirty(&self, path: &Path, ignore_locks: bool) -> Result<bool> {
+        Ok(self.worktree_changes(path, ignore_locks)?.dirty)
+    }
+
+    /// Retain physical changes separately so cleanup can authorize ignored-only removal.
+    pub fn worktree_changes(&self, path: &Path, ignore_locks: bool) -> Result<WorktreeChanges> {
+        // Inspection must not refresh the index or compete for its lock.
+        let args = [
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v2",
+            "-z",
+            "--untracked-files=all",
+            "--ignore-submodules=none",
+        ];
+        let out = self.in_dir(path).spawn(&args)?;
+        if !out.status.success() {
+            return Err(command_error("git", &args, &out).into());
+        }
+        inspect_status(&out.stdout, ignore_locks)
     }
 
     /// An orphan has no resolvable HEAD; its reflog retains the last checkout
     /// commit, which also lets us protect staged changes rather than comparing
     /// only the index to the working tree. Missing history is an error so the
     /// caller requires explicit force authorization instead of assuming clean.
-    pub fn orphan_worktree_dirty(&self, path: &Path) -> Result<bool> {
+    pub fn orphan_worktree_dirty(&self, path: &Path, ignore_locks: bool) -> Result<bool> {
         let git = self.in_dir(path);
         // HEAD@{0} follows the deleted branch's reflog, not the linked
         // worktree's HEAD log. Read the latter's final new object explicitly.
@@ -1011,11 +1109,67 @@ impl Git {
             .last()
             .and_then(|line| line.split_whitespace().nth(1))
             .context("Orphan HEAD history is empty; use --force only after inspecting its files")?;
-        let unchanged = git.run_exit_code(&["diff", "--quiet", tip, "--"])?;
-        // Staged content may differ even if the worktree was restored to tip.
-        let index_unchanged = git.run_exit_code(&["diff", "--cached", "--quiet", tip, "--"])?;
-        let untracked = git.run(&["ls-files", "--others", "--exclude-standard", "-z"])?;
-        Ok(!unchanged || !index_unchanged || !untracked.is_empty())
+        for args in [
+            vec![
+                "diff",
+                "--raw",
+                "-z",
+                "--no-renames",
+                "--ignore-submodules=none",
+                tip,
+                "--",
+            ],
+            // Staged content may differ even if the worktree was restored to tip.
+            vec![
+                "diff",
+                "--cached",
+                "--raw",
+                "-z",
+                "--no-renames",
+                "--ignore-submodules=none",
+                tip,
+                "--",
+            ],
+            vec!["ls-files", "--others", "--exclude-standard", "-z"],
+        ] {
+            let out = git.spawn(&args)?;
+            if !out.status.success() {
+                return Err(command_error("git", &args, &out).into());
+            }
+            let mut records = out.stdout.split(|b| *b == 0).filter(|p| !p.is_empty());
+            while let Some(record) = records.next() {
+                if args[0] == "diff" {
+                    let fields: Vec<_> = record.split(|b| *b == b' ').collect();
+                    anyhow::ensure!(
+                        fields.len() == 5 && record.starts_with(b":"),
+                        "Invalid orphan diff record"
+                    );
+                    let path = records.next().context("Missing path in orphan diff")?;
+                    if fields[0] == b":160000"
+                        || fields[1] == b"160000"
+                        || fields[4] == b"U"
+                        || !disposable_path(path, ignore_locks)
+                    {
+                        return Ok(true);
+                    }
+                } else if !disposable_path(record, ignore_locks) {
+                    return Ok(true);
+                }
+            }
+        }
+        // An unresolved index is not dependency churn, even with a matching name.
+        let args = ["ls-files", "--stage", "-z"];
+        let out = git.spawn(&args)?;
+        if !out.status.success() {
+            return Err(command_error("git", &args, &out).into());
+        }
+        for record in out.stdout.split(|b| *b == 0).filter(|r| !r.is_empty()) {
+            let header = record.split(|b| *b == b'\t').next().unwrap_or(record);
+            if !header.ends_with(b" 0") {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// List every tracked and untracked-but-not-ignored file inside `path`.
@@ -1071,12 +1225,6 @@ impl Git {
             return Ok(None);
         }
         Ok(String::from_utf8_lossy(&output.stdout).trim().parse().ok())
-    }
-
-    /// Return the porcelain status of the current working directory.
-    pub fn status_porcelain(&self) -> Result<String> {
-        // Inventory must not refresh the index or compete for its lock.
-        self.run(&["--no-optional-locks", "status", "--porcelain"])
     }
 
     /// Check whether `branch` has at least one commit not present in **any**
@@ -1609,7 +1757,7 @@ mod tests {
         // Unchanged contents with fresh stat data would normally refresh index.
         let file = dir.path().join("main.txt");
         std::fs::write(&file, std::fs::read(&file)?)?;
-        assert!(git.status_porcelain()?.is_empty());
+        assert!(!git.worktree_changes(dir.path(), true)?.changed);
         assert!(!git.merge_adds_nothing("main", "feature")?);
         assert_eq!(git.run(&["count-objects", "-v"])?, before_objects);
         assert_eq!(std::fs::read(&index)?, before_index);
@@ -2988,16 +3136,111 @@ locked work in progress, do not remove
     }
 
     #[test]
+    fn git_renames_preserve_both_source_and_destination_checks() -> Result<()> {
+        let (dir, git) = crate::test_helpers::init_repo()?;
+        std::fs::write(dir.path().join(".git/info/exclude"), "!*\n")?;
+        std::fs::write(dir.path().join("authored.txt"), "authored content")?;
+        git.run(&["add", "."])?;
+        git.run(&["commit", "-m", "authored file"])?;
+        git.run(&["mv", "authored.txt", "Cargo.lock"])?;
+        assert!(git.worktree_dirty(dir.path(), true)?);
+        git.run(&["commit", "-m", "rename to lock"])?;
+        git.run(&["mv", "Cargo.lock", "mise.lock"])?;
+        assert!(!git.worktree_dirty(dir.path(), true)?);
+        assert!(git.worktree_dirty(dir.path(), false)?);
+        git.run(&["mv", "mise.lock", "authored.txt"])?;
+        assert!(git.worktree_dirty(dir.path(), true)?);
+        Ok(())
+    }
+
+    #[test]
+    fn dependency_locks_are_disposable_in_every_change_state() -> Result<()> {
+        let (dir, git) = crate::test_helpers::init_repo()?;
+        // Test every filename even if the developer globally ignores some lock files.
+        std::fs::write(dir.path().join(".git/info/exclude"), "!*\n")?;
+        let nested = dir.path().join("nested project");
+        std::fs::create_dir(&nested)?;
+        for name in LOCK_FILES {
+            std::fs::write(nested.join(std::str::from_utf8(name)?), "initial")?;
+        }
+        // All untracked files must be expanded, rather than treating their directory as dirty.
+        assert!(!git.worktree_dirty(dir.path(), true)?);
+        assert!(git.worktree_dirty(dir.path(), false)?);
+        git.run(&["add", "."])?;
+        assert!(!git.worktree_dirty(dir.path(), true)?);
+        assert!(git.worktree_dirty(dir.path(), false)?);
+        git.run(&["commit", "-m", "dependency locks"])?;
+        for name in LOCK_FILES {
+            std::fs::write(nested.join(std::str::from_utf8(name)?), "updated")?;
+        }
+        assert!(!git.worktree_dirty(dir.path(), true)?);
+        assert!(git.worktree_dirty(dir.path(), false)?);
+        git.run(&["add", "."])?;
+        assert!(!git.worktree_dirty(dir.path(), true)?);
+        for name in LOCK_FILES {
+            std::fs::remove_file(nested.join(std::str::from_utf8(name)?))?;
+        }
+        assert!(!git.worktree_dirty(dir.path(), true)?);
+        assert!(git.worktree_dirty(dir.path(), false)?);
+        std::fs::write(nested.join("real edit.txt"), "valuable")?;
+        assert!(git.worktree_dirty(dir.path(), true)?);
+        Ok(())
+    }
+
+    #[test]
+    fn ignored_names_are_exact_and_session_markers_are_unconditional() -> Result<()> {
+        for name in [
+            b"notes.lock".as_slice(),
+            b"Cargo.lock.backup",
+            b"cargo.lock",
+            b"file\nCargo.lock",
+            b"\xff.lock",
+        ] {
+            let mut record = b"? ".to_vec();
+            record.extend_from_slice(name);
+            record.push(0);
+            assert!(inspect_status(&record, true)?.dirty);
+        }
+        for ignore in [false, true] {
+            assert!(!inspect_status(b"? sub dir/.qwen-session\0", ignore)?.dirty);
+        }
+        assert!(!inspect_status(b"? odd\n\xff/Cargo.lock\0", true)?.dirty);
+        assert!(inspect_status(b"? Cargo.lock", true).is_err());
+        assert!(inspect_status(b"1 invalid\0", true).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn renames_conflicts_and_submodules_cannot_hide_authored_work() -> Result<()> {
+        let renamed = b"2 R. N... 100644 100644 100644 a b R100 Cargo.lock\0source.rs\0";
+        assert!(inspect_status(renamed, true)?.dirty);
+        let renamed = b"2 R. N... 100644 100644 100644 a b R100 source.rs\0Cargo.lock\0";
+        assert!(inspect_status(renamed, true)?.dirty);
+        let renamed = b"2 R. N... 100644 100644 100644 a b R100 mise.lock\0Cargo.lock\0";
+        assert!(!inspect_status(renamed, true)?.dirty);
+        assert!(inspect_status(&renamed[..renamed.len() - 11], true).is_err());
+        assert!(
+            inspect_status(
+                b"u UU N... 100644 100644 100644 100644 a b c Cargo.lock\0",
+                true
+            )?
+            .dirty
+        );
+        assert!(inspect_status(b"1 .M S.M. 160000 160000 160000 a b Cargo.lock\0", true)?.dirty);
+        Ok(())
+    }
+
+    #[test]
     fn worktree_dirty_detects_untracked() -> Result<()> {
         let (dir, git) = crate::test_helpers::init_repo()?;
         let path = dir.path();
 
         // Clean repo → not dirty
-        assert!(!git.worktree_dirty(path)?);
+        assert!(!git.worktree_dirty(path, true)?);
 
         // Add an untracked file → dirty
         std::fs::write(path.join("untracked.txt"), "noise")?;
-        assert!(git.worktree_dirty(path)?);
+        assert!(git.worktree_dirty(path, true)?);
 
         Ok(())
     }
@@ -3018,11 +3261,11 @@ locked work in progress, do not remove
             .current_dir(path)
             .output()?;
 
-        assert!(!git.worktree_dirty(path)?);
+        assert!(!git.worktree_dirty(path, true)?);
 
         // Modify it → dirty
         std::fs::write(path.join("file.txt"), "v2")?;
-        assert!(git.worktree_dirty(path)?);
+        assert!(git.worktree_dirty(path, true)?);
 
         Ok(())
     }
