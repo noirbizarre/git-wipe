@@ -3118,7 +3118,7 @@ fn status_alias_list_behaves_identically() {
     // value shape rather than its position — the point is that the alias
     // resolves to the same command, not that ages are frozen in time.
     let without_age = |args: &[&str]| {
-        status_stdout(dir.path(), args)
+        let mut lines = status_stdout(dir.path(), args)
             .lines()
             .map(|line| {
                 line.split_whitespace()
@@ -3126,7 +3126,14 @@ fn status_alias_list_behaves_identically() {
                     .collect::<Vec<_>>()
                     .join(" ")
             })
-            .collect::<Vec<_>>()
+            .collect::<Vec<_>>();
+        // Independently sampled ages can also change row order between runs.
+        // Keep the header in place and duplicates intact; sort_rows tests
+        // cover ordering separately from alias equivalence.
+        if let Some(rows) = lines.get_mut(1..) {
+            rows.sort();
+        }
+        lines
     };
     assert_eq!(
         without_age(&["status", "--no-color"]),
