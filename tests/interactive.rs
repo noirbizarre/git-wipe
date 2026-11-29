@@ -263,6 +263,31 @@ fn clean(dir: &TempDir) -> Session {
     )
 }
 
+fn assert_path_and_status_colors(session: &Session, status: &str) {
+    let terminal = session.terminal();
+    let (row, text) = terminal
+        .screen()
+        .rows(0, session.cols)
+        .enumerate()
+        .find(|(_, text)| text.contains(&format!("linked-alpha) {status}")))
+        .expect("the path and status share the branch's row");
+    let path_start = text.find(" - (").unwrap();
+    let status_start = text.find(status).unwrap();
+    // Terminal columns count characters, not the checkbox's UTF-8 bytes.
+    let path_start = text[..path_start].chars().count();
+    let status_start = text[..status_start].chars().count();
+    for column in path_start..text.chars().count() {
+        let cell = terminal.screen().cell(row as u16, column as u16).unwrap();
+        assert!(cell.dim(), "{text}: column {column} is not dim");
+        let expected = if column < status_start {
+            vt100::Color::Default
+        } else {
+            vt100::Color::Idx(6)
+        };
+        assert_eq!(cell.fgcolor(), expected, "{text}: column {column}");
+    }
+}
+
 #[test]
 fn accepting_defaults_deletes_values_rather_than_display_labels() {
     let dir = candidates();
@@ -310,6 +335,31 @@ fn forced_removal_keeps_metadata_in_options_but_only_names_in_the_accepted_summa
     assert!(!summary.contains("dirty"), "{summary}");
     assert!(!dir.path().join("linked-alpha").exists());
     assert_eq!(git_branches(&dir), ["main"]);
+}
+
+#[test]
+fn forced_removal_status_is_cyan_while_the_path_stays_neutral() {
+    let dir = candidates();
+    std::fs::write(dir.path().join("linked-alpha/untracked.txt"), "keep me").unwrap();
+    let mut session = Session::start(
+        &dir,
+        &["--local-only", "--no-fetch", "--no-pull", "--no-worktrunk"],
+    );
+    session.expect("Esc");
+    session.send(b" \r");
+    session.expect("Select worktrees to force-remove");
+    session.expect("Esc");
+    assert_path_and_status_colors(&session, "dirty");
+    session.send(b" ");
+    session.expect("Esc");
+    assert_path_and_status_colors(&session, "dirty");
+    session.send(b"alpha");
+    session.expect("\x1b[33malpha");
+    session.expect("Esc");
+    assert_path_and_status_colors(&session, "dirty");
+    session.send(b"\x03");
+    session.finish(false);
+    assert!(dir.path().join("linked-alpha/untracked.txt").exists());
 }
 
 #[test]
@@ -661,25 +711,11 @@ fn a_failed_remote_stays_visible_alongside_successful_results_and_diagnostics() 
 }
 
 #[test]
-fn branch_paths_are_dimmed_and_status_stays_on_the_same_row() {
-    fn assert_neutral_metadata(session: &Session) {
+fn branch_paths_are_dimmed_and_status_is_cyan_on_the_same_row() {
+    fn assert_metadata_and_heading(session: &Session) {
+        assert_path_and_status_colors(session, "branch + worktree");
         let mut terminal = vt100::Parser::new(30.try_into().unwrap(), 140.try_into().unwrap(), 0);
         terminal.process(&session.transcript);
-        let (row, text) = terminal
-            .screen()
-            .rows(0, 140)
-            .enumerate()
-            .find(|(_, text)| text.contains("alpha - ("))
-            .expect("the branch and its inline metadata share a row");
-        let start = text.find(" - (").unwrap();
-        // Terminal columns count characters here, not the checkbox's UTF-8 bytes.
-        let start = text[..start].chars().count();
-        assert!(text.contains("linked-alpha) branch + worktree"), "{text}");
-        for column in start..text.chars().count() {
-            let cell = terminal.screen().cell(row as u16, column as u16).unwrap();
-            assert!(cell.dim(), "{text}: column {column} is not dim");
-            assert_eq!(cell.fgcolor(), vt100::Color::Default, "{text}");
-        }
         let heading_row = terminal
             .screen()
             .rows(0, 140)
@@ -711,7 +747,7 @@ fn branch_paths_are_dimmed_and_status_stays_on_the_same_row() {
                 && line.contains("linked-alpha) branch + worktree")),
         "{transcript:?}"
     );
-    assert_neutral_metadata(&session);
+    assert_metadata_and_heading(&session);
     assert!(transcript.contains("\x1b[33m>\x1b[0m"), "{transcript:?}");
     assert!(transcript.contains("\x1b[32m✔\x1b[0m"), "{transcript:?}");
     assert!(
@@ -722,15 +758,38 @@ fn branch_paths_are_dimmed_and_status_stays_on_the_same_row() {
     session.send(b" ");
     session.expect("⬚ alpha");
     session.expect("Esc");
-    assert_neutral_metadata(&session);
+    assert_metadata_and_heading(&session);
     // Search highlights still belong to the branch, with metadata styled separately.
     session.send(b"alpha");
     session.expect("\x1b[33malpha");
     session.expect("Esc");
-    assert_neutral_metadata(&session);
+    assert_metadata_and_heading(&session);
     session.send(b"\x03");
     session.finish(false);
     assert_eq!(git_branches(&dir), ["alpha", "beta", "main"]);
+}
+
+#[test]
+fn narrow_branch_options_clip_metadata_without_wrapping_or_losing_the_name() {
+    let dir = candidates();
+    let mut session = Session::start_with_size(
+        &dir,
+        &["--local-only", "--no-fetch", "--no-pull", "--no-worktrunk"],
+        30,
+        40,
+    );
+    session.expect("Esc");
+    let screen = session.screen();
+    let row = screen
+        .lines()
+        .find(|line| line.contains("alpha - ("))
+        .unwrap();
+    assert!(row.ends_with('…'), "{screen}");
+    assert!(row.chars().count() < 40, "{screen}");
+    assert!(!screen.contains("linked-alpha"), "{screen}");
+    assert!(screen.lines().any(|line| line.contains("beta")), "{screen}");
+    session.send(b"\x03");
+    session.finish(false);
 }
 
 #[test]

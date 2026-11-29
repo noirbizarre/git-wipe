@@ -5,7 +5,8 @@
 //! swallow I/O errors; prompts propagate them, since they need an answer.
 
 use choisir::{
-    Confirm, DescriptionPosition, Input, MultiSelect, PromptLayout, SearchMode, theme::MinimalTheme,
+    Confirm, Input, MultiSelect, SearchMode,
+    theme::{MinimalTheme, ThemeDecorator},
 };
 use console::{Style, Term};
 use indicatif::{MultiProgress, ProgressBar, ProgressFinish, ProgressStyle};
@@ -17,6 +18,14 @@ fn searchable_label<'a>(value: &'a str, label: &'a str) -> (&'a str, &'a str) {
         Some(path) if path.starts_with(" (") => (branch, path),
         _ => (label, ""),
     }
+}
+
+/// Custom item hooks bypass choisir's description sanitization, so retain that boundary here.
+fn prompt_text(text: &str) -> String {
+    console::strip_ansi_codes(text)
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
 }
 
 /// Keep optional prompt cancellation compatible with the binary's error-chain check.
@@ -379,7 +388,7 @@ impl Ui {
     /// Present a multi-select list. Returns the selected values.
     ///
     /// `values` are the returned items; `labels` are what the user sees;
-    /// `hints` join worktree paths in native dim descriptions inline with each item
+    /// `hints` appear in cyan beside neutral dim worktree paths inline with each item
     /// (pass an empty slice to omit hints).
     /// Ctrl+A or Home inverts the whole selection, including filtered-out items.
     ///
@@ -408,12 +417,61 @@ impl Ui {
         let selected: Vec<usize> = (0..values.len())
             .filter(|&i| defaults.get(i).copied().unwrap_or(false))
             .collect();
-        let mut ms = MultiSelect::new()
-            .with_prompt(prompt)
-            .layout(PromptLayout {
-                description_position: DescriptionPosition::Inline,
-                ..Default::default()
+        let mut metadata = std::collections::HashMap::new();
+        let items: Vec<_> = values
+            .iter()
+            .enumerate()
+            .map(|(i, val)| {
+                let label = labels.get(i).unwrap_or(val);
+                let (name, path) = searchable_label(val, label);
+                let path = prompt_text(path);
+                let hint = prompt_text(hints.get(i).map(String::as_str).unwrap_or(""));
+                let annotation = [
+                    Style::new()
+                        .for_stderr()
+                        .dim()
+                        .apply_to(path.trim())
+                        .to_string(),
+                    Style::new()
+                        .for_stderr()
+                        .dim()
+                        .cyan()
+                        .apply_to(hint.trim())
+                        .to_string(),
+                ]
+                .into_iter()
+                .filter(|part| !console::strip_ansi_codes(part).is_empty())
+                .collect::<Vec<_>>()
+                .join(&Style::new().for_stderr().dim().apply_to(" ").to_string());
+                metadata.insert(prompt_text(name), annotation);
+                (val.clone(), name)
             })
+            .collect();
+        let base = MinimalTheme::new();
+        // Native descriptions strip ANSI and apply one style to path and status together.
+        let theme = ThemeDecorator::new(&base).on_multi_select_item(
+            |base, writer, text, checked, active| {
+                let mut row = String::new();
+                // Delegate only the name so checked coloring and search highlights cannot bleed into metadata.
+                base.format_multi_select_prompt_item(&mut row, text, checked, active)?;
+                if let Some(annotation) = metadata.get(console::strip_ansi_codes(text).as_ref())
+                    && !annotation.is_empty()
+                {
+                    // Reserve choisir's outer indent and spare right-margin column, even after a resize.
+                    let remaining = usize::from(self.term.size().1)
+                        .saturating_sub(console::measure_text_width(&row) + 2);
+                    if remaining > 3 {
+                        row.push_str(&Style::new().for_stderr().dim().apply_to(" - ").to_string());
+                        row.push_str(&console::truncate_str(annotation, remaining - 3, "…"));
+                    }
+                }
+                writer.write_str(&row)
+            },
+        );
+        let ms = MultiSelect::new()
+            .with_theme(&theme)
+            .with_prompt(prompt)
+            .items(items)
             .min(0)
             .page_navigation(filterable)
             .search(if filterable {
@@ -421,21 +479,6 @@ impl Ui {
             } else {
                 SearchMode::Disabled
             });
-        for (i, val) in values.iter().enumerate() {
-            let label = labels.get(i).unwrap_or(val);
-            let (search_label, path) = searchable_label(val, label);
-            // Descriptions stay outside search and accepted summaries; choisir sanitizes them.
-            let description = [path.trim(), hints.get(i).map(String::as_str).unwrap_or("")]
-                .into_iter()
-                .filter(|part| !part.is_empty())
-                .collect::<Vec<_>>()
-                .join(" ");
-            ms = if description.is_empty() {
-                ms.item(val.clone(), search_label)
-            } else {
-                ms.item_with_description(val.clone(), search_label, description)
-            };
-        }
         prompt_answer(ms.defaults(&selected).interact_on_opt(&self.term)?)
     }
 
