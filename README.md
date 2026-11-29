@@ -372,16 +372,15 @@ Each entry has:
 
 ### Configuration management
 
+Run `git wipe setup` to start or re-run the interactive setup wizard. It starts
+from the current values: press Enter at every step to keep the configuration unchanged.
+
 `git wipe config` reads and writes the `[wipe]` settings described in
 [Configuration](#configuration) below:
 
 ```sh
 # Display current configuration
 git wipe config list
-
-# Re-run the interactive setup wizard (starts from the current values:
-# press Enter at every step to keep the configuration unchanged)
-git wipe config setup
 
 # Set a configuration value directly (the value is validated, and unknown
 # keys are refused)
@@ -646,7 +645,7 @@ setup wizard runs automatically:
 6. If a remote points at a known forge (GitHub, GitLab, Gitea or Forgejo, recognised from its URL alone, with no
    network access), asks whether to enable [forge detection](#forge-detection). With remotes on different forges,
    the question names each remote and its forge. Declining, or having no recognisable forge, keeps the offline
-   behaviour; `git wipe config setup` reruns the wizard at any time
+   behaviour; `git wipe setup` reruns the wizard at any time
 
 When re-run on an already configured repository, every step is pre-filled from
 the current settings (protected branches and patterns, ignored patterns,

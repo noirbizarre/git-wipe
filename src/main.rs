@@ -77,6 +77,7 @@ fn main() -> ExitCode {
     let json = cli.json;
     // Retain command identity so fatal responses use the invoked schema.
     let result = match &cli.command {
+        Some(Command::Setup) => config::Config::interactive_setup(&git, &ui).map(|_| ()),
         Some(Command::Config { action }) => {
             handle_config_command(&git, &ui, json, cli.no_color, action.clone())
         }
@@ -127,6 +128,10 @@ fn emit_fatal_json(cli: &Cli, git: &git::Git, err: &anyhow::Error) {
 fn fatal_document(cli: &Cli, git: &git::Git, err: &anyhow::Error) -> Result<serde_json::Value> {
     let error = report::ReportError::new("run", "repository", err);
     match &cli.command {
+        Some(Command::Setup) => Ok(serde_json::json!({
+            "version": Report::VERSION, "status": "error",
+            "action": "setup", "target": "wipe", "errors": [error]
+        })),
         Some(Command::Status { .. }) => {
             let mut response = report::StatusReport::new(Vec::new(), Vec::new());
             response.status = report::Status::Error;
@@ -361,7 +366,9 @@ fn handle_config_command(
                     );
                 }
                 None => {
-                    ui.muted("No configuration found. Run `git wipe` to start the setup wizard.");
+                    ui.muted(
+                        "No configuration found. Run `git wipe setup` to start the setup wizard.",
+                    );
                 }
             }
             Ok(())
@@ -480,11 +487,6 @@ fn handle_config_command(
             ));
             Ok(())
         }
-
-        ConfigAction::Setup => {
-            config::Config::interactive_setup(git, ui)?;
-            Ok(())
-        }
     };
     result?;
     if json && let Some(response) = response {
@@ -511,7 +513,6 @@ fn config_mutation_report(action: &ConfigAction) -> Option<report::ConfigMutatio
         ConfigAction::Unprotect { branch } => ("unprotect", branch.as_str(), None),
         ConfigAction::Ignore { branch } => ("ignore", branch.as_str(), None),
         ConfigAction::Unignore { branch } => ("unignore", branch.as_str(), None),
-        ConfigAction::Setup => ("setup", "wipe", None),
     };
     Some(report::ConfigMutationReport {
         status: report::Status::Success,
@@ -599,7 +600,7 @@ fn handle_clean(git: &git::Git, ui: &ui::Ui, cli: &Cli) -> Result<()> {
         config::Config::try_load(git)?.ok_or_else(|| {
             anyhow::anyhow!(
                 "git-wipe is not configured in this repository. \
-                 Run `git wipe` once interactively to complete the setup wizard."
+                 Run `git wipe setup` interactively to complete the setup wizard."
             )
         })?
     } else if cli.dry_run {

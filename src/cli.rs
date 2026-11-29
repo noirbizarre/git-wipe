@@ -225,6 +225,9 @@ impl Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Command {
+    /// Run or re-run the interactive setup wizard
+    Setup,
+
     /// Manage git-wipe configuration
     Config {
         #[command(subcommand)]
@@ -343,9 +346,6 @@ pub enum ConfigAction {
         /// Branch name to stop ignoring
         branch: String,
     },
-
-    /// Re-run the interactive setup wizard
-    Setup,
 }
 
 #[cfg(test)]
@@ -544,6 +544,13 @@ mod tests {
         let cli = Cli::parse_from(["git-wipe", "--no-forge", "--forge"]);
         assert!(!cli.no_forge);
         assert_eq!(cli.forge, Some(ForgeSetting::Auto));
+    }
+
+    #[test]
+    fn setup_is_a_root_command_instead_of_a_config_action() {
+        let cli = Cli::parse_from(["git-wipe", "setup"]);
+        assert!(matches!(cli.command, Some(Command::Setup)));
+        assert!(Cli::try_parse_from(["git-wipe", "config", "setup"]).is_err());
     }
 
     #[test]

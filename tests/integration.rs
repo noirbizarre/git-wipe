@@ -2606,6 +2606,32 @@ fn json_reports_fatal_error_outside_a_repository() {
 }
 
 #[test]
+fn setup_json_refuses_to_prompt_and_reports_the_setup_action() {
+    let dir = init_repo();
+    let output = Command::cargo_bin("git-wipe")
+        .unwrap()
+        .args(["setup", "--json"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+    assert!(output.stderr.is_empty());
+    let doc: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(doc["status"], "error");
+    assert_eq!(doc["action"], "setup");
+    assert_eq!(doc["target"], "wipe");
+    assert!(!doc["errors"].as_array().unwrap().is_empty());
+    Command::cargo_bin("git-wipe")
+        .unwrap()
+        .args(["config", "list", "--json"])
+        .current_dir(dir.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\"configured\":false"));
+}
+
+#[test]
 fn json_requires_an_existing_configuration() {
     let dir = init_repo();
     // No `[wipe]` section: the wizard cannot run without a human.
