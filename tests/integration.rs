@@ -34,7 +34,14 @@ fn output_in_terminal(
     command.args(args);
     // Each child owns its color policy, independent of the developer's shell
     // and console's process-wide capability cache.
-    for key in ["NO_COLOR", "FORCE_COLOR", "CLICOLOR", "CLICOLOR_FORCE"] {
+    // Clap treats CI terminals as color-capable even when TERM is dumb.
+    for key in [
+        "NO_COLOR",
+        "FORCE_COLOR",
+        "CLICOLOR",
+        "CLICOLOR_FORCE",
+        "CI",
+    ] {
         command.env_remove(key);
     }
     command.env("TERM", "xterm-256color");
