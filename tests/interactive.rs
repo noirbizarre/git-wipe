@@ -815,7 +815,7 @@ fn setup_with_no_selected_remotes_persists_disabled_deletion_and_can_enable_it_a
         ],
     );
     for enable in [false, false, true] {
-        let mut session = Session::start(&dir, &["config", "setup", "--no-color"]);
+        let mut session = Session::start(&dir, &["setup", "--no-color"]);
         session.expect("Which branches should be protected from deletion?");
         session.send(b"\r");
         session.expect("Additional patterns to protect");
@@ -853,7 +853,7 @@ fn setup_with_no_selected_remotes_persists_disabled_deletion_and_can_enable_it_a
 #[test]
 fn setup_without_available_remotes_keeps_deletion_disabled_when_a_remote_is_added_later() {
     let dir = init_repo();
-    let mut session = Session::start(&dir, &["config", "setup", "--no-color"]);
+    let mut session = Session::start(&dir, &["setup", "--no-color"]);
     session.expect("Which branches should be protected from deletion?");
     session.send(b"\r");
     session.expect("Additional patterns to protect");

@@ -494,7 +494,7 @@ overriding a global disable. Removing entries from the remote list does not disa
 Existing configurations without `noRemote` keep their previous deletion behavior.
 
 Any inherited `[wipe]` setting counts as configuration and bypasses first-run setup.
-Setting only global `noRemote` does not configure protected branches: run `git wipe config setup` in each repository
+Setting only global `noRemote` does not configure protected branches: run `git wipe setup` in each repository
 to choose protection and deletion preferences. Multi-value remote settings accumulate across Git config scopes;
 `--remote` replaces the whole deletion list for a single invocation.
 
