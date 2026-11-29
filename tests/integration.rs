@@ -465,7 +465,7 @@ fn piped_and_redirected_json_stay_compact_even_with_forced_colors() {
         } else {
             output.stdout
         };
-        assert_eq!(bytes, b"{\"status\":\"success\",\"action\":\"set\",\"target\":\"worktrunk\",\"value\":\"false\"}\n");
+        assert_eq!(bytes, b"{\"status\":\"success\",\"scope\":\"local\",\"action\":\"set\",\"target\":\"wipe.worktrunk\",\"value\":\"false\"}\n");
         assert!(!bytes.contains(&0x1b));
         if let Some(expected) = &expected {
             assert_eq!(&bytes, expected);
