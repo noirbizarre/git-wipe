@@ -840,7 +840,7 @@ fn setup_with_no_selected_remotes_persists_disabled_deletion_and_can_enable_it_a
         session.send(b"\r");
         session.finish(true);
         assert_eq!(
-            git(&dir, &["config", "--get", "wipe.noRemote"]),
+            git(&dir, &["config", "--get", "wipe.noremote"]),
             if enable { "false\n" } else { "true\n" }
         );
         if enable {
@@ -866,7 +866,7 @@ fn setup_without_available_remotes_keeps_deletion_disabled_when_a_remote_is_adde
         session.send(b"\r");
     }
     session.finish(true);
-    assert_eq!(git(&dir, &["config", "--get", "wipe.noRemote"]), "true\n");
+    assert_eq!(git(&dir, &["config", "--get", "wipe.noremote"]), "true\n");
     git(&dir, &["remote", "add", "origin", "/unused/remote.git"]);
     let mut session = Session::start(
         &dir,

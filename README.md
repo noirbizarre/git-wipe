@@ -414,8 +414,8 @@ to the repository-local `.git/config`:
 | `protected` | multi-value | Glob patterns for branches that should never be deleted |
 | `ignore` | multi-value | Glob patterns for branches git-wipe ignores entirely |
 | `remote` | multi-value | Remotes to fetch and, unless disabled, delete branches from (omit for all remotes) |
-| `noRemote` | bool | Disable remote-deletion proposals without disabling fetching or local cleanup. Defaults to `false`; repeatable `--remote <NAME>` overrides it for one run |
-| `forgeRepo` | multi-value | Remote names or repository URLs to query for merged or closed requests. Omit to infer from protected branches' tracking remotes; repeat `--forge-repo` to override the list |
+| `noremote` | bool | Disable remote-deletion proposals without disabling fetching or local cleanup. Defaults to `false`; repeatable `--remote <NAME>` overrides it for one run |
+| `forgerepo` | multi-value | Remote names or repository URLs to query for merged or closed requests. Omit to infer from protected branches' tracking remotes; repeat `--forge-repo` to override the list |
 | `worktrunk` | bool (`true`/`false`, `yes`/`no`, `on`/`off`, `1`/`0`) | Enable/disable [worktrunk](https://worktrunk.dev) for worktree removal. When omitted, auto-detects (see below) |
 | `ignorelocks` | bool | Ignore dependency lock-file changes when classifying dirtiness. Defaults to `true`; `--no-ignore-locks` disables it for cleanup and `status` |
 | `checkbusy` | bool | Protect worktrees used by live processes and show `busy` in `status`. Defaults to `true`; `--check-busy` / `--no-check-busy` override it |
@@ -466,16 +466,16 @@ The setting is a boolean; it does not customize the built-in filename list.
 ### Remote deletion preferences
 
 Remote selection authorizes deleting branches **on the remote repositories**, not just local remote-tracking refs.
-Selecting no remotes during setup stores `wipe.noRemote=true`, so remote deletion is never proposed.
+Selecting no remotes during setup stores `wipe.noremote=true`, so remote deletion is never proposed.
 Setup without any available remotes also disables remote deletion, including for remotes added later.
 
 ```sh
 # Disable remote deletion globally
-git config --global wipe.noRemote true
+git config --global wipe.noremote true
 
 # Disable or enable it for this repository
-git wipe config set noRemote true
-git wipe config set noRemote false
+git wipe config set noremote true
+git wipe config set noremote false
 
 # Override the preference for one run, still cleaning local branches and worktrees
 git wipe --remote origin
@@ -491,11 +491,11 @@ It does not change fetching: fetch/prune still uses `wipe.remote`, or all remote
 `--remote <NAME>`; it does not implicitly enable deletion on all remotes.
 
 Choosing remotes in setup, `config add-remote`, and `config set remote` explicitly enable remote deletion locally,
-overriding a global disable. Removing entries from the remote list does not disable deletion; use `noRemote true`.
-Existing configurations without `noRemote` keep their previous deletion behavior.
+overriding a global disable. Removing entries from the remote list does not disable deletion; use `noremote true`.
+Existing configurations without `noremote` keep their previous deletion behavior.
 
 Any inherited `[wipe]` setting counts as configuration and bypasses first-run setup.
-Setting only global `noRemote` does not configure protected branches: run `git wipe setup` in each repository
+Setting only global `noremote` does not configure protected branches: run `git wipe setup` in each repository
 to choose protection and deletion preferences. Multi-value remote settings accumulate across Git config scopes;
 `--remote` replaces the whole deletion list for a single invocation.
 
@@ -611,7 +611,7 @@ git wipe --forge --forge-repo upstream --forge-repo https://github.com/team/othe
 git wipe status --forge --forge-repo https://gitlab.com/group/subgroup/project.git
 
 # Persist a list; set replaces the list, add/remove edit individual entries
-git wipe config set forgeRepo upstream
+git wipe config set forgerepo upstream
 git wipe config add-forge-repo https://gitlab.com/group/project.git
 git wipe config remove-forge-repo https://gitlab.com/group/project.git
 ```

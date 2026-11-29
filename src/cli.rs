@@ -67,14 +67,14 @@ pub struct Cli {
 
     /// Only clean remote branches (skip local branches and worktrees)
     ///
-    /// When wipe.noRemote is true, also supply --remote <NAME> to explicitly
+    /// When wipe.noremote is true, also supply --remote <NAME> to explicitly
     /// enable deletion on the chosen remote repositories for this run.
     #[arg(long)]
     pub remote_only: bool,
 
     /// Delete merged branches on this remote repository (repeat for several)
     ///
-    /// Overrides wipe.noRemote and wipe.remote for deletion only; fetching is
+    /// Overrides wipe.noremote and wipe.remote for deletion only; fetching is
     /// unchanged. Deletes branches on remote repositories, not just local
     /// remote-tracking refs. Local branches and worktrees are still cleaned
     /// unless --remote-only is supplied.
@@ -213,7 +213,7 @@ pub struct Cli {
 
     /// Repository to query for merged or closed requests (repeat for several)
     ///
-    /// Accepts a Git remote name or repository URL. Replaces wipe.forgeRepo.
+    /// Accepts a Git remote name or repository URL. Replaces wipe.forgerepo.
     /// By default, uses the tracking remotes of protected branches, otherwise
     /// upstream, then origin. Does not enable forge access by itself.
     #[arg(long, value_name = "REMOTE-OR-URL", global = true)]
@@ -315,9 +315,9 @@ pub enum ConfigAction {
 
     /// Set a configuration value
     Set {
-        /// Configuration key (e.g. noRemote or worktrunk)
+        /// Configuration key (e.g. noremote or worktrunk)
         ///
-        /// For multi-valued keys (protected, ignore, remote, forgeRepo) this replaces
+        /// For multi-valued keys (protected, ignore, remote, forgerepo) this replaces
         /// every repository-local value; use the add-*/remove-* subcommands to
         /// edit them individually. Setting remote enables remote deletion locally.
         key: String,

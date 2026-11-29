@@ -1492,7 +1492,7 @@ fn disabled_remote_deletion_keeps_remote_branches_and_still_fetches_and_cleans_l
         let (_dir, work, bare) = init_repo_with_remote();
         remote_policy_git(&work, &["branch", "feature/done"]);
         remote_policy_git(&work, &["push", "origin", "feature/done"]);
-        remote_policy_git(&work, &["config", "wipe.noRemote", "true"]);
+        remote_policy_git(&work, &["config", "wipe.noremote", "true"]);
         let mut command = Command::cargo_bin("git-wipe").unwrap();
         command
             .current_dir(&work)
@@ -1535,7 +1535,7 @@ fn explicit_remote_overrides_replace_deletion_scope_without_changing_fetch_or_lo
             other_remotes.push(bare);
         }
         remote_policy_git(&work, &["config", "wipe.remote", "origin"]);
-        remote_policy_git(&work, &["config", "wipe.noRemote", "true"]);
+        remote_policy_git(&work, &["config", "wipe.noremote", "true"]);
         let worktree = dir.path().join("linked");
         remote_policy_git(
             &work,
@@ -1584,14 +1584,14 @@ fn invalid_remote_deletion_overrides_fail_before_fetching_or_deleting_local_bran
     let (_dir, work, bare) = init_repo_with_remote();
     remote_policy_git(&work, &["branch", "feature/done"]);
     remote_policy_git(&work, &["push", "origin", "feature/done"]);
-    remote_policy_git(&work, &["config", "wipe.noRemote", "true"]);
+    remote_policy_git(&work, &["config", "wipe.noremote", "true"]);
     // A fetch would recreate this ref, exposing validation that ran too late.
     remote_policy_git(
         &work,
         &["update-ref", "-d", "refs/remotes/origin/feature/done"],
     );
     for (args, expected) in [
-        (vec!["--remote-only"], "wipe.noRemote"),
+        (vec!["--remote-only"], "wipe.noremote"),
         (vec!["--remote", "missing"], "unknown remote 'missing'"),
     ] {
         for json in [false, true] {
@@ -1630,6 +1630,7 @@ fn global_no_remote_is_inherited_and_explicit_remote_configuration_enables_delet
     ] {
         let dir = init_repo();
         let global = dir.path().join("global-config");
+        // Existing mixed-case config files must retain the same inheritance behavior.
         let contents = "[wipe]\nnoRemote = true\n";
         std::fs::write(&global, contents).unwrap();
         let run = |args: &[&str]| {
@@ -1661,7 +1662,7 @@ fn global_no_remote_is_inherited_and_explicit_remote_configuration_enables_delet
         assert_eq!(preview["remotes_skipped"], true);
         run(&args);
         assert_eq!(
-            remote_policy_git(dir.path(), &["config", "--local", "--get", "wipe.noRemote"]),
+            remote_policy_git(dir.path(), &["config", "--local", "--get", "wipe.noremote"]),
             "false\n"
         );
         let report: serde_json::Value =
@@ -1687,7 +1688,7 @@ fn remote_help_explains_that_deletions_happen_on_remote_repositories() {
 fn valueless_global_no_remote_disables_deletion_and_an_empty_local_value_overrides_it() {
     let dir = init_repo();
     let global = dir.path().join("global-config");
-    std::fs::write(&global, "[wipe]\nnoRemote\n").unwrap();
+    std::fs::write(&global, "[wipe]\nnoremote\n").unwrap();
     let run = |args: &[&str]| {
         Command::cargo_bin("git-wipe")
             .unwrap()
@@ -1713,7 +1714,7 @@ fn valueless_global_no_remote_disables_deletion_and_an_empty_local_value_overrid
     ]))
     .unwrap();
     assert_eq!(preview["remotes_skipped"], true);
-    remote_policy_git(dir.path(), &["config", "--local", "wipe.noRemote", ""]);
+    remote_policy_git(dir.path(), &["config", "--local", "wipe.noremote", ""]);
     let report: serde_json::Value =
         serde_json::from_slice(&run(&["config", "list", "--json"])).unwrap();
     assert_eq!(report["no_remote"], false);

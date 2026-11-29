@@ -1491,9 +1491,9 @@ fn deletion_remotes(
     if config.no_remote == Some(true) {
         anyhow::ensure!(
             !opts.remote_only,
-            "--remote-only cannot run because wipe.noRemote disables remote deletion. \
+            "--remote-only cannot run because wipe.noremote disables remote deletion. \
              Pass --remote <NAME> to override it for this run, or run \
-             `git wipe config set noRemote false` to enable it locally."
+             `git wipe config set noremote false` to enable it locally."
         );
         return Ok(None);
     }

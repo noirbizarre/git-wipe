@@ -39,7 +39,7 @@ pub fn select_repositories(
             identify(setting, &url).map_err(anyhow::Error::msg).with_context(|| {
                 format!(
                     "invalid forge repository '{selector}': use an existing remote name or repository URL \
-                     in --forge-repo / wipe.forgeRepo; set --forge=<kind> for a self-hosted forge"
+                     in --forge-repo / wipe.forgerepo; set --forge=<kind> for a self-hosted forge"
                 )
             })?;
             candidates.push(selector.clone());
