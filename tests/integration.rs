@@ -16,6 +16,71 @@ use common::{
 
 // ── CLI basics ───────────────────────────────────────────────────────
 
+#[cfg(unix)]
+#[test]
+fn cleanup_without_worktree_removal_does_not_require_the_configured_worktrunk_backend() {
+    let dir = init_repo();
+    configure(&dir);
+    add_branches(&dir);
+    let wt = add_merged_worktree(&dir, "feature/checkout", "checkout");
+    // Keep this checkout out of branch deletion while exercising both cleanup modes.
+    assert!(
+        StdCommand::new("git")
+            .args(["config", "branch.feature/checkout.wipe-protected", "true"])
+            .current_dir(dir.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        StdCommand::new("git")
+            .args(["config", "wipe.worktrunk", "true"])
+            .current_dir(dir.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    // Restrict only the child's PATH: Git is usable, but an installed wt cannot leak in.
+    let bin = tempfile::tempdir().unwrap();
+    let git = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|path| path.join("git"))
+        .find(|path| path.is_file())
+        .unwrap()
+        .canonicalize()
+        .unwrap();
+    std::os::unix::fs::symlink(git, bin.path().join("git")).unwrap();
+    assert!(
+        StdCommand::new("wt")
+            .env("PATH", bin.path())
+            .output()
+            .is_err()
+    );
+    let run = |extra: &[&str]| {
+        let mut cmd = Command::new(assert_cmd::cargo::cargo_bin!("git-wipe"));
+        cmd.current_dir(dir.path())
+            .env("PATH", bin.path())
+            .args(["--json", "--no-fetch", "--no-pull"])
+            .args(extra);
+        cmd
+    };
+    // Prove that the fixture would reject an operation that needs this backend.
+    run(&[])
+        .assert()
+        .failure()
+        .stdout(predicate::str::contains("not found on $PATH"));
+    for mode in ["--remote-only", "--no-worktrees"] {
+        let output = run(&[mode]).assert().success().get_output().clone();
+        let doc: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(doc["errors"], serde_json::json!([]), "{doc}");
+        assert!(wt.exists(), "{mode} must preserve worktrees");
+        assert_eq!(
+            git_branches(&dir).contains(&"feature/done".into()),
+            mode == "--remote-only",
+            "{doc}"
+        );
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
 mod busy_worktrees {
     use super::*;

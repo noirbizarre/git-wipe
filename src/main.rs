@@ -609,7 +609,12 @@ fn handle_clean(git: &git::Git, ui: &ui::Ui, cli: &Cli) -> Result<()> {
         config::load_or_setup(git, ui)?
     };
 
-    let use_worktrunk = resolve_worktrunk(git, ui, cli, &cfg)?;
+    // An unavailable backend must not block modes that cannot remove worktrees.
+    let use_worktrunk = if cli.remote_only || cli.no_worktrees {
+        false
+    } else {
+        resolve_worktrunk(git, ui, cli, &cfg)?
+    };
     let effort = resolve_effort(cli, &cfg)?;
     let min_age = resolve_min_age(cli, &cfg);
     let min_size = resolve_min_size(cli, &cfg);
