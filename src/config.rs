@@ -843,7 +843,9 @@ fn resolve_remotes(
     existing: Option<&Config>,
 ) -> Option<Vec<String>> {
     if selected.is_empty() {
-        return None;
+        // Disabling deletion is a scalar override, not removal of inherited destinations.
+        // Retaining the list also makes a later re-enable restore the same policy.
+        return existing.and_then(|config| config.remotes.clone());
     }
     let was_all = existing.is_some_and(|c| c.remotes.is_none() && c.no_remote != Some(true));
     if was_all && available.iter().all(|r| selected.contains(r)) {

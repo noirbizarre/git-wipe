@@ -1100,6 +1100,9 @@ fn setup_rejects_inherited_list_removals_before_saving_any_answers() {
         std::fs::write(&source, &content).unwrap();
         git(&dir, &["config", "include.path", source.to_str().unwrap()]);
         git(&dir, &["remote", "add", "origin", "/unused/remote.git"]);
+        if key == "remote" {
+            git(&dir, &["remote", "add", "upstream", "/unused/upstream.git"]);
+        }
         let path = dir.path().join(".git/config");
         let before = std::fs::read(&path).unwrap();
         let mut session = Session::start(&dir, &["setup", "--no-color"]);
@@ -1121,7 +1124,8 @@ fn setup_rejects_inherited_list_removals_before_saving_any_answers() {
         }
         session.expect("Which remotes should merged branches be deleted from?");
         if key == "remote" {
-            session.send(b" ");
+            // Replacing inherited destinations is still rejected; disabling is a scalar edit.
+            session.send(b" \x1b[B ");
         }
         session.send(b"\r");
         if session.expect_one_of(&["Worktrunk detected:", "cannot remove inherited"]) == 0 {
@@ -1149,6 +1153,69 @@ fn invalid_existing_configuration_aborts_setup_without_resetting_it() {
     assert!(session.text().contains("wipe.jobs"), "{}", session.text());
     assert!(session.text().contains("git wipe config set"));
     assert_eq!(std::fs::read(path).unwrap(), before);
+}
+
+#[test]
+fn setup_can_disable_and_reenable_inherited_remote_deletion_without_writing_its_source() {
+    for global in [false, true] {
+        let dir = init_repo();
+        let source = dir.path().join("inherited.config");
+        let content = "[wipe]\nprotected = main\nremote = origin\n";
+        std::fs::write(&source, content).unwrap();
+        if !global {
+            git(&dir, &["config", "include.path", source.to_str().unwrap()]);
+        }
+        git(&dir, &["remote", "add", "origin", "/unused/remote.git"]);
+        let environment = if global {
+            vec![("GIT_CONFIG_GLOBAL", source.as_path())]
+        } else {
+            vec![]
+        };
+        for (toggle, disabled) in [(true, true), (false, true), (true, false)] {
+            let mut session = Session::start_configured(
+                &dir,
+                &["setup", "--no-color"],
+                30,
+                140,
+                None,
+                &environment,
+            );
+            session.expect("Which branches should be protected from deletion?");
+            session.send(b"\r");
+            session.expect("Additional patterns to protect");
+            session.send(b"\r");
+            session.expect("Branch patterns to ignore entirely");
+            session.send(b"\r");
+            session.expect("Which remotes should merged branches be deleted from?");
+            if toggle {
+                session.send(b" ");
+            }
+            session.send(b"\r");
+            if session.expect_one_of(&["Worktrunk detected:", "Configuration saved"]) == 0 {
+                session.send(b"\r");
+            }
+            session.finish(true);
+            assert_eq!(std::fs::read_to_string(&source).unwrap(), content);
+            let local = git(&dir, &["config", "--local", "--no-includes", "--list"]);
+            assert!(
+                local.contains(&format!("wipe.noremote={disabled}")),
+                "{local}"
+            );
+            assert!(!local.contains("wipe.remote="), "{local}");
+            let mut command = std::process::Command::new(assert_cmd::cargo::cargo_bin!("git-wipe"));
+            command
+                .current_dir(dir.path())
+                .args(["config", "list", "--json"]);
+            for (key, value) in &environment {
+                command.env(key, value);
+            }
+            let output = command.output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+            let config: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(config["no_remote"], disabled);
+            assert_eq!(config["remotes"], serde_json::json!(["origin"]));
+        }
+    }
 }
 
 #[test]
