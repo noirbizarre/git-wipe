@@ -1,8 +1,8 @@
 //! The cleanup workflow: fetch, fast-forward, then delete what is merged.
 //!
 //! [`run`] drives the four phases described in the README and owns all the
-//! interaction: it decides what to offer, asks the user once, and reports what
-//! it did. Detection itself lives in [`crate::branches`] and
+//! interaction: it decides what to offer, collects selections and any required
+//! confirmations, and reports what it did. Detection itself lives in [`crate::branches`] and
 //! [`crate::worktrees`].
 
 use std::collections::{HashMap, HashSet};
