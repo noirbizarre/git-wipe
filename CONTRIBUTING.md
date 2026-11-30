@@ -206,3 +206,20 @@ have project-specific section markers. Add below them, or put global mise
 tools between the begin/end project-specific tools markers. Git's 3-way merge
 then preserves your additions across updates. A fix that belongs to every
 project belongs in the template, not here.
+
+## Recording the README demo
+
+Run `mise run demo` to build the current checkout and regenerate
+`docs/images/demo.gif` from `docs/demo.tape`. The task installs VHS and ttyd;
+Bash, Git and ffmpeg must already be available on your system PATH.
+
+`docs/demo.sh` creates a temporary working repository, a local bare `origin`,
+merged branches and a linked worktree. The recording shows interactive local
+and remote cleanup while preserving an unfinished branch. No hosted repository
+or credentials are needed. Git configuration is isolated from your personal
+settings, and the temporary sandbox is removed even if recording fails.
+
+Edit the tape to adjust commands, timing or appearance, and the shell helper to
+change the fixture. The helper checks the remaining local and remote branches
+and worktree removal after each recording. Review the GIF before committing it;
+recording is deliberately excluded from the normal build and check tasks.
