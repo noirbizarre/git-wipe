@@ -1321,6 +1321,44 @@ impl Git {
 
     // ── Config operations ────────────────────────────────────────────
 
+    /// Values setup cannot replace locally, paired with the source the user must edit.
+    pub fn config_inherited_values(&self, key: &str) -> Result<Vec<(String, String)>> {
+        let read = |local: bool| -> Result<Vec<(String, String)>> {
+            let mut args = vec!["config", "--null", "--show-origin"];
+            if local {
+                // Includes are separate files even when included from repository-local config.
+                args.extend(["--local", "--no-includes"]);
+            }
+            args.extend(["--get-all", key]);
+            let output = self.spawn(&args)?;
+            if !output.status.success() {
+                let error = anyhow::Error::new(command_error("git", &args, &output));
+                return if is_unset_key(&error) {
+                    Ok(Vec::new())
+                } else {
+                    Err(error)
+                };
+            }
+            let text =
+                String::from_utf8(output.stdout).context("Git config sources must be UTF-8")?;
+            let fields: Vec<_> = text.split_terminator('\0').collect();
+            let (pairs, remainder) = fields.as_chunks::<2>();
+            anyhow::ensure!(
+                remainder.is_empty(),
+                "invalid Git config source records for {key}"
+            );
+            Ok(pairs
+                .iter()
+                .map(|[origin, value]| (origin.to_string(), value.to_string()))
+                .collect())
+        };
+        let local = read(true)?;
+        Ok(read(false)?
+            .into_iter()
+            .filter(|(origin, _)| !local.iter().any(|(local_origin, _)| local_origin == origin))
+            .collect())
+    }
+
     /// Get all values for a multi-valued config key.
     pub fn config_get_all(&self, key: &str) -> Result<Vec<String>> {
         self.config_get_all_scoped(key, ConfigReadScope::Effective)
@@ -1377,6 +1415,7 @@ impl Git {
     /// `.git/config` even when `extensions.worktreeConfig` is enabled
     /// (where the default write scope would target the per-worktree
     /// config file instead).
+    #[cfg(test)]
     pub fn config_set(&self, key: &str, value: &str) -> Result<()> {
         self.run(&["config", "--local", key, value])?;
         Ok(())

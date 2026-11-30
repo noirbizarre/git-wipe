@@ -43,6 +43,17 @@ impl Session {
         cols: u16,
         extra_path: Option<&std::path::Path>,
     ) -> Self {
+        Self::start_configured(dir, args, rows, cols, extra_path, &[])
+    }
+
+    fn start_configured(
+        dir: &TempDir,
+        args: &[&str],
+        rows: u16,
+        cols: u16,
+        extra_path: Option<&std::path::Path>,
+        environment: &[(&str, &std::path::Path)],
+    ) -> Self {
         let pair = portable_pty::native_pty_system()
             .openpty(portable_pty::PtySize {
                 rows,
@@ -54,6 +65,9 @@ impl Session {
             portable_pty::CommandBuilder::new(assert_cmd::cargo::cargo_bin!("git-wipe"));
         command.cwd(dir.path());
         command.args(args);
+        for (key, value) in environment {
+            command.env(key, value);
+        }
         if let Some(path) = extra_path {
             let inherited = std::env::var_os("PATH").unwrap_or_default();
             let paths =
@@ -909,6 +923,141 @@ fn clearing_search_then_cancelling_does_not_delete_anything() {
         assert_eq!(git_branches(&dir), ["alpha", "beta", "main"]);
         assert!(dir.path().join("linked-alpha").exists());
     }
+}
+
+#[test]
+fn setup_keeps_inherited_defaults_live_and_unprompted_values_verbatim() {
+    for global in [false, true] {
+        let dir = init_repo();
+        let source = dir.path().join("inherited.config");
+        let included = dir.path().join("included.config");
+        std::fs::write(&included, "[wipe]\nprotected = main\nignore = wip/*\njobs = 04\nignorelocks = off\nforge = true\n").unwrap();
+        std::fs::write(
+            &source,
+            format!(
+                "[include]\npath = {}\n[wipe]\nnoremote = true\nremote = origin\n",
+                included.display()
+            ),
+        )
+        .unwrap();
+        if !global {
+            git(&dir, &["config", "include.path", source.to_str().unwrap()]);
+        }
+        git(
+            &dir,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/example/example.git",
+            ],
+        );
+        let before = std::fs::read(dir.path().join(".git/config")).unwrap();
+        let environment = if global {
+            vec![("GIT_CONFIG_GLOBAL", source.as_path())]
+        } else {
+            vec![]
+        };
+        let mut session =
+            Session::start_configured(&dir, &["setup", "--no-color"], 30, 140, None, &environment);
+        session.expect("Which branches should be protected from deletion?");
+        session.send(b"\r");
+        session.expect("Additional patterns to protect");
+        session.send(b"\r");
+        session.expect("Branch patterns to ignore entirely");
+        session.send(b"\r");
+        session.expect("Which remotes should merged branches be deleted from?");
+        session.send(b"\r");
+        if session.expect_one_of(&["Worktrunk detected:", "GitHub detected:"]) == 0 {
+            session.send(b"\r");
+            session.expect("GitHub detected:");
+        }
+        session.send(b"\r");
+        session.finish(true);
+        assert_eq!(
+            std::fs::read(dir.path().join(".git/config")).unwrap(),
+            before
+        );
+        // A later source edit must stay effective, rather than being shadowed by setup.
+        std::fs::write(&included, "[wipe]\nprotected = release/*\njobs = 7\n").unwrap();
+        let mut command = std::process::Command::new(assert_cmd::cargo::cargo_bin!("git-wipe"));
+        command
+            .current_dir(dir.path())
+            .args(["config", "list", "--json"]);
+        for (key, value) in &environment {
+            command.env(key, value);
+        }
+        let output = command.output().unwrap();
+        assert!(output.status.success());
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["protected"], serde_json::json!(["release/*"]));
+        assert_eq!(report["jobs"], 7);
+    }
+}
+
+#[test]
+fn setup_rejects_inherited_list_removals_before_saving_any_answers() {
+    for key in ["protected", "ignore", "remote"] {
+        let dir = init_repo();
+        let source = dir.path().join("inherited.config");
+        let value = if key == "remote" {
+            "origin"
+        } else {
+            "inherited"
+        };
+        let content = format!("[wipe]\nprotected = main\n{key} = {value}\n");
+        std::fs::write(&source, &content).unwrap();
+        git(&dir, &["config", "include.path", source.to_str().unwrap()]);
+        git(&dir, &["remote", "add", "origin", "/unused/remote.git"]);
+        let path = dir.path().join(".git/config");
+        let before = std::fs::read(&path).unwrap();
+        let mut session = Session::start(&dir, &["setup", "--no-color"]);
+        session.expect("Which branches should be protected from deletion?");
+        session.send(b"\r");
+        session.expect("Additional patterns to protect");
+        if key == "protected" {
+            session.expect("› inherited");
+            session.send(b"\x7f\x7f\x7f\x7f\x7f\x7f\x7f\x7f\x7frelease/*\r");
+        } else {
+            session.send(b"release/*\r");
+        }
+        session.expect("Branch patterns to ignore entirely");
+        if key == "ignore" {
+            session.expect("› inherited");
+            session.send(b"\x7f\x7f\x7f\x7f\x7f\x7f\x7f\x7f\x7f\r");
+        } else {
+            session.send(b"\r");
+        }
+        session.expect("Which remotes should merged branches be deleted from?");
+        if key == "remote" {
+            session.send(b" ");
+        }
+        session.send(b"\r");
+        if session.expect_one_of(&["Worktrunk detected:", "cannot remove inherited"]) == 0 {
+            session.send(b"\r");
+        }
+        session.finish(false);
+        let plain = console::strip_ansi_codes(&session.text()).into_owned();
+        assert!(plain.contains(&format!("inherited wipe.{key}")), "{plain}");
+        assert!(plain.contains(source.to_str().unwrap()), "{plain}");
+        assert!(plain.contains("--show-origin"), "{plain}");
+        assert_eq!(std::fs::read(path).unwrap(), before);
+        assert_eq!(std::fs::read_to_string(source).unwrap(), content);
+    }
+}
+
+#[test]
+fn invalid_existing_configuration_aborts_setup_without_resetting_it() {
+    let dir = init_repo();
+    configure(&dir);
+    git(&dir, &["config", "wipe.jobs", "invalid"]);
+    let path = dir.path().join(".git/config");
+    let before = std::fs::read(&path).unwrap();
+    let mut session = Session::start(&dir, &["setup", "--no-color"]);
+    session.finish(false);
+    assert!(session.text().contains("wipe.jobs"), "{}", session.text());
+    assert!(session.text().contains("git wipe config set"));
+    assert_eq!(std::fs::read(path).unwrap(), before);
 }
 
 #[test]

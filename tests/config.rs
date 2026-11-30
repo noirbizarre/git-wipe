@@ -59,6 +59,34 @@ impl Sandbox {
 }
 
 #[test]
+fn setup_reports_invalid_existing_values_without_replacing_local_or_global_config() {
+    for global in [false, true] {
+        let sandbox = Sandbox::new();
+        let source = if global {
+            sandbox.home.path().join("global")
+        } else {
+            sandbox.repo.join(".git/config")
+        };
+        let mut content = std::fs::read_to_string(&source).unwrap_or_default();
+        content.push_str("\n[wipe]\nprotected = release/*\njobs = invalid\nignorelocks = off\n");
+        std::fs::write(&source, &content).unwrap();
+        let before = std::fs::read(sandbox.repo.join(".git/config")).unwrap();
+        sandbox
+            .command(true)
+            .args(["setup", "--no-color"])
+            .assert()
+            .failure()
+            .stderr(predicates::str::contains("wipe.jobs"))
+            .stderr(predicates::str::contains("git wipe config set"));
+        assert_eq!(std::fs::read_to_string(&source).unwrap(), content);
+        assert_eq!(
+            std::fs::read(sandbox.repo.join(".git/config")).unwrap(),
+            before
+        );
+    }
+}
+
+#[test]
 fn all_global_actions_work_outside_a_repository_and_preserve_local_overrides() {
     let sandbox = Sandbox::new();
     sandbox.run(false, &["config", "set", "--global", "effort", "3"]);
