@@ -197,6 +197,17 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
 
     // Read protection and ignore rules once; every detection pass shares them.
     let filter = Filter::load(git, config)?;
+    // A local ignore follows its configured upstream, even when the names differ.
+    let ignored_branches = git.branch_ignored_list()?;
+    let mut ignored_upstreams: HashMap<String, HashSet<String>> = HashMap::new();
+    for branch in &ignored_branches {
+        if let Some((remote, upstream)) = git.branch_upstream(branch)? {
+            ignored_upstreams
+                .entry(remote)
+                .or_default()
+                .insert(upstream);
+        }
+    }
 
     // PRs target protected branches' repositories, which may differ from the
     // fork being cleaned. Both scans share the selected repositories' answers.
@@ -227,7 +238,7 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
     if !opts.no_fetch {
         // Per-branch ignores have the same invisibility contract as patterns.
         let mut fetch_ignores = config.ignore.clone();
-        fetch_ignores.extend(git.branch_ignored_list()?);
+        fetch_ignores.extend(ignored_branches);
         let remotes = effective_remotes(git, config)?;
         if !remotes.is_empty() {
             if opts.dry_run {
@@ -253,7 +264,10 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                     !git.is_verbose(),
                 );
                 for (index, remote) in remotes.iter().enumerate() {
-                    let result = git.fetch_remote_prune(remote, &fetch_ignores);
+                    let mut remote_ignores = fetch_ignores.clone();
+                    remote_ignores
+                        .extend(ignored_upstreams.get(remote).into_iter().flatten().cloned());
+                    let result = git.fetch_remote_prune(remote, &remote_ignores);
                     match result {
                         Ok(prune_warning) => {
                             if let Some(message) = prune_warning {
@@ -337,6 +351,14 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
             let mut pullable: Vec<(String, String, String)> = Vec::new(); // (branch, remote, upstream_branch)
             for target in &targets {
                 if let Some((remote, upstream_branch)) = git.branch_upstream(target)? {
+                    // Protection never overrides an ignore on the source being fetched.
+                    if filter.is_ignored(&upstream_branch)
+                        || ignored_upstreams
+                            .get(&remote)
+                            .is_some_and(|names| names.contains(&upstream_branch))
+                    {
+                        continue;
+                    }
                     pullable.push((target.clone(), remote, upstream_branch));
                 }
             }
@@ -381,10 +403,10 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
 
                     let result = if *branch == current {
                         // Checked out in the current working directory
-                        git.pull_ff_only()
+                        git.pull_ff_only(remote, upstream_branch)
                     } else if let Some(wt_path) = wt_map.get(branch) {
                         // Checked out in another worktree
-                        git.pull_ff_only_in(wt_path)
+                        git.pull_ff_only_in(wt_path, remote, upstream_branch)
                     } else {
                         // Not checked out anywhere — fast-forward via fetch
                         git.fetch_update_branch(remote, upstream_branch, branch)

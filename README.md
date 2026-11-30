@@ -729,10 +729,14 @@ configuration. Settings the wizard does not ask about (`effort`, `minage`,
 Cleanup runs in four steps:
 
 1. **Fetch and prune.** Refresh configured remotes and remove stale remote-tracking refs.
-   Uses all remotes when `wipe.remote` is unset. Skip with `--no-fetch`.
+   Uses all remotes when `wipe.remote` is unset. Skip this phase with `--no-fetch`;
+   phase 2 still fetches eligible upstreams.
 
 2. **Update merge targets.** Fast-forward protected branches to their upstreams, including those in other worktrees.
-   Branches without upstreams are skipped; divergence produces a warning, never a reset. Skip with `--no-pull`.
+   Each update fetches only its resolved upstream branch. Ignored upstreams (including upstreams of
+   locally ignore-flagged branches) and branches without upstreams are skipped;
+   divergence produces a warning, never a reset. Skip this phase with `--no-pull`.
+   Use both `--no-fetch --no-pull` to skip both update phases.
 
 3. **Clean local branches and worktrees.** Find cleanup candidates and let you choose what to remove.
    Worktrees are removed before their branches. Skip local cleanup with `--remote-only`,

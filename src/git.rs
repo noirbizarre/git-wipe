@@ -655,8 +655,17 @@ impl Git {
     /// Run `git pull --ff-only` in the current working directory.
     ///
     /// Used for target branches checked out in the current worktree.
-    pub fn pull_ff_only(&self) -> Result<()> {
-        self.run(&["pull", "--ff-only"])?;
+    pub fn pull_ff_only(&self, remote: &str, upstream: &str) -> Result<()> {
+        // An explicit source prevents pull from fetching ignored sibling refs.
+        let source = format!("refs/heads/{upstream}");
+        self.run(&[
+            "pull",
+            "--ff-only",
+            "--no-tags",
+            "--recurse-submodules=no",
+            remote,
+            &source,
+        ])?;
         Ok(())
     }
 
@@ -664,8 +673,8 @@ impl Git {
     ///
     /// Used for target branches checked out in a different worktree
     /// (the one we are running from is handled by [`Self::pull_ff_only`]).
-    pub fn pull_ff_only_in(&self, dir: &Path) -> Result<()> {
-        self.in_dir(dir).pull_ff_only()
+    pub fn pull_ff_only_in(&self, dir: &Path, remote: &str, upstream: &str) -> Result<()> {
+        self.in_dir(dir).pull_ff_only(remote, upstream)
     }
 
     /// Fast-forward a local branch ref to match its remote-tracking branch.
@@ -678,8 +687,15 @@ impl Git {
         remote_branch: &str,
         local_branch: &str,
     ) -> Result<()> {
-        let refspec = format!("{remote_branch}:{local_branch}");
-        self.run(&["fetch", remote, &refspec])?;
+        // Fully qualified destinations avoid ambiguous refs and retain non-forcing FF checks.
+        let refspec = format!("refs/heads/{remote_branch}:refs/heads/{local_branch}");
+        self.run(&[
+            "fetch",
+            "--no-tags",
+            "--recurse-submodules=no",
+            remote,
+            &refspec,
+        ])?;
         Ok(())
     }
 
@@ -3349,7 +3365,7 @@ locked work in progress, do not remove
         let before = git.run(&["rev-parse", "HEAD"])?;
 
         // Pull should fast-forward
-        git.pull_ff_only()?;
+        git.pull_ff_only("origin", "main")?;
 
         let after = git.run(&["rev-parse", "HEAD"])?;
         assert_ne!(before, after, "HEAD should have advanced after pull");
@@ -3424,7 +3440,7 @@ locked work in progress, do not remove
             .output()?;
 
         // Pull in the linked worktree
-        git.pull_ff_only_in(&wt_path)?;
+        git.pull_ff_only_in(&wt_path, "origin", "feature/wt-pull")?;
 
         // The new file should exist in the worktree
         assert!(wt_path.join("wt-new.txt").exists());

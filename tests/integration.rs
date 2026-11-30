@@ -2920,6 +2920,151 @@ fn config_set_minsize_roundtrips() {
 }
 
 #[test]
+fn pull_fetches_only_eligible_upstreams_in_every_checkout_location() {
+    for location in ["current", "linked", "unchecked"] {
+        for no_fetch in [false, true] {
+            for ignore in ["sibling", "upstream", "mapped-local-flag"] {
+                let (dir, work, bare) = init_repo_with_remote();
+                let git = |root: &std::path::Path, args: &[&str]| {
+                    let out = StdCommand::new("git")
+                        .args(args)
+                        .current_dir(root)
+                        .output()
+                        .unwrap();
+                    assert!(
+                        out.status.success(),
+                        "{args:?}: {}",
+                        String::from_utf8_lossy(&out.stderr)
+                    );
+                };
+                git(&work, &["branch", "target"]);
+                git(&work, &["config", "wipe.protected", "target"]);
+                git(
+                    &work,
+                    &["branch", "--set-upstream-to=origin/main", "target"],
+                );
+                git(&bare, &["branch", "ignored-sibling", "main"]);
+                git(&work, &["fetch", "origin"]);
+                if ignore == "mapped-local-flag" {
+                    git(&work, &["branch", "local-alias"]);
+                    git(
+                        &work,
+                        &["branch", "--set-upstream-to=origin/main", "local-alias"],
+                    );
+                    git(
+                        &work,
+                        &["config", "branch.local-alias.wipe-ignored", "true"],
+                    );
+                } else {
+                    let pattern = if ignore == "sibling" {
+                        "ignored-*"
+                    } else {
+                        "main"
+                    };
+                    git(&work, &["config", "wipe.ignore", pattern]);
+                }
+                let linked = dir.path().join("linked");
+                match location {
+                    "current" => git(&work, &["checkout", "target"]),
+                    "linked" => git(
+                        &work,
+                        &["worktree", "add", linked.to_str().unwrap(), "target"],
+                    ),
+                    _ => {}
+                }
+                let before = git_rev_parse(&work, "target");
+                let sibling_before = git_rev_parse(&work, "origin/ignored-sibling");
+                advance_remote_branch(&bare, dir.path());
+                let advanced = git_rev_parse(&bare, "main");
+                git(
+                    &bare,
+                    &["update-ref", "refs/heads/ignored-sibling", &advanced],
+                );
+                let mut command = Command::cargo_bin("git-wipe").unwrap();
+                command.current_dir(&work).args([
+                    "-y",
+                    "--json",
+                    "--remote-only",
+                    "--no-worktrunk",
+                ]);
+                if no_fetch {
+                    command.arg("--no-fetch");
+                }
+                let out = command.assert().success().get_output().clone();
+                let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+                let expected = if ignore == "sibling" {
+                    &advanced
+                } else {
+                    &before
+                };
+                assert_eq!(
+                    &git_rev_parse(&work, "target"),
+                    expected,
+                    "{location} {no_fetch} {ignore}: {doc}"
+                );
+                if ignore == "sibling" {
+                    assert_eq!(
+                        git_rev_parse(&work, "origin/ignored-sibling"),
+                        sibling_before
+                    );
+                    assert_eq!(doc["pull"]["branches"][0]["status"], "updated");
+                } else {
+                    assert_eq!(git_rev_parse(&work, "origin/main"), before);
+                    assert!(doc["pull"]["branches"].as_array().unwrap().is_empty());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn pull_refuses_divergence_in_every_checkout_location() {
+    for location in ["current", "linked", "unchecked"] {
+        let (dir, work, bare) = init_repo_with_remote();
+        let git = |args: &[&str]| {
+            let out = StdCommand::new("git")
+                .args(args)
+                .current_dir(&work)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&["checkout", "-b", "target"]);
+        git(&["config", "wipe.protected", "target"]);
+        git(&["branch", "--set-upstream-to=origin/main", "target"]);
+        git(&["commit", "--allow-empty", "-m", "local divergence"]);
+        let before = git_rev_parse(&work, "target");
+        advance_remote_branch(&bare, dir.path());
+        if location != "current" {
+            git(&["checkout", "main"]);
+        }
+        let linked = dir.path().join("linked");
+        if location == "linked" {
+            git(&["worktree", "add", linked.to_str().unwrap(), "target"]);
+        }
+        let out = Command::cargo_bin("git-wipe")
+            .unwrap()
+            .current_dir(&work)
+            .args([
+                "-y",
+                "--json",
+                "--no-fetch",
+                "--remote-only",
+                "--no-worktrunk",
+            ])
+            .output()
+            .unwrap();
+        let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(doc["pull"]["branches"][0]["status"], "failed", "{doc}");
+        assert_eq!(git_rev_parse(&work, "target"), before);
+    }
+}
+
+#[test]
 fn pull_updates_current_branch() {
     let (dir, work_path, bare_path) = init_repo_with_remote();
 

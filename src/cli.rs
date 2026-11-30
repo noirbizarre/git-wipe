@@ -47,11 +47,11 @@ pub struct Cli {
     #[arg(short, long)]
     pub verbose: bool,
 
-    /// Skip fetching and pruning remotes
+    /// Skip phase 1 remote fetch/prune (phase 2 pulls still fetch their upstreams)
     #[arg(long)]
     pub no_fetch: bool,
 
-    /// Skip pulling (fast-forwarding) target branches before detection
+    /// Skip phase 2 upstream fetching and fast-forwarding of target branches
     #[arg(long)]
     pub no_pull: bool,
 
