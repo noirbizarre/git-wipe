@@ -7,10 +7,22 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result};
+
+/// Refusal is distinct from a failed Git subprocess and carries recovery guidance.
+#[derive(Debug, thiserror::Error, miette::Diagnostic)]
+#[error(
+    "cannot delete local branch {branch}: {reason}; rerun git wipe to analyze and select it again"
+)]
+#[diagnostic(code(git_wipe::git::unsafe_branch_deletion))]
+pub struct UnsafeBranchDeletion {
+    branch: String,
+    reason: &'static str,
+}
 
 /// Physical changes still require force even when cleanup may discard them.
 #[derive(Debug, Default, Clone, Copy)]
@@ -674,6 +686,7 @@ impl Git {
     // ── Branch queries ───────────────────────────────────────────────
 
     /// Return local branches that have been merged into `target`.
+    #[cfg(test)]
     pub fn merged_branches(&self, target: &str) -> Result<Vec<String>> {
         let out = self.run(&["branch", "--merged", target])?;
         Ok(parse_branch_list(&out))
@@ -1015,22 +1028,147 @@ impl Git {
 
     // ── Branch mutations ─────────────────────────────────────────────
 
-    /// Delete a local branch (force).
-    ///
-    /// Uses `-D` instead of `-d` because the caller has already verified the
-    /// branch is merged into a protected target. The soft `-d` flag only
-    /// checks against HEAD which fails when running from a linked worktree
-    /// whose HEAD differs from the merge target.
-    pub fn branch_delete(&self, branch: &str) -> Result<()> {
-        self.run(&["branch", "-D", branch])?;
+    /// Compare immutable commits without relying on mutable branch display output.
+    pub fn is_ancestor(&self, tip: &str, target: &str) -> Result<bool> {
+        self.run_exit_code(&["merge-base", "--is-ancestor", tip, target])
+    }
+
+    /// Refuse symbolic, missing or changed refs before touching their worktrees.
+    pub fn check_branch_tip(&self, branch: &str, expected: &str) -> Result<()> {
+        let reference = format!("refs/heads/{branch}");
+        if self.run_exit_code(&["symbolic-ref", "--quiet", &reference])? {
+            return Err(UnsafeBranchDeletion {
+                branch: branch.into(),
+                reason: "the branch is a symbolic ref",
+            }
+            .into());
+        }
+        let actual = self.run(&["rev-parse", "--verify", &reference])?;
+        if actual != expected {
+            return Err(UnsafeBranchDeletion {
+                branch: branch.into(),
+                reason: "its tip changed since analysis",
+            }
+            .into());
+        }
         Ok(())
     }
 
-    /// Return true if a local branch ref exists.
+    /// Delete only the authorized tip, then perform Git branch's config cleanup.
     ///
-    /// Used to verify whether `wt remove` actually deleted the associated
-    /// branch; `wt`'s own merge check is narrower than git-wipe's, so it may
-    /// leave behind a branch git-wipe considers merged.
+    /// CAS protects the ref update, not independent concurrent checkout or ref
+    /// recreation. The fresh inventory includes missing registered worktrees.
+    pub fn branch_delete(&self, branch: &str, expected: &str) -> Result<()> {
+        self.check_branch_tip(branch, expected)?;
+        self.delete_branch_ref(branch, expected)?;
+        let section = format!("branch.{branch}");
+        // Match the literal subsection, including dots in branch names, and never edit includes.
+        let keys = self.run(&[
+            "config",
+            "--local",
+            "--no-includes",
+            "--name-only",
+            "--list",
+        ])?;
+        if keys.lines().any(|key| {
+            key.rsplit_once('.')
+                .is_some_and(|(name, _)| name == section)
+        }) {
+            self.run(&["config", "--local", "--remove-section", &section])?;
+        }
+        Ok(())
+    }
+
+    /// Keep Git's ref lock while checking ref kind and the current checkout inventory.
+    fn delete_branch_ref(&self, branch: &str, expected: &str) -> Result<()> {
+        let reference = format!("refs/heads/{branch}");
+        // The line protocol must never accept caller-supplied commands as ref names or OIDs.
+        self.run(&["check-ref-format", &reference])?;
+        anyhow::ensure!(
+            matches!(expected.len(), 40 | 64) && expected.bytes().all(|b| b.is_ascii_hexdigit()),
+            "invalid analyzed object ID; rerun git wipe"
+        );
+        let args = ["update-ref", "--no-deref", "--stdin"];
+        if self.verbose {
+            eprintln!("  $ git {}", args.join(" "));
+        }
+        let mut command = Command::new("git");
+        command
+            .args(args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        if let Some(dir) = &self.workdir {
+            command.current_dir(dir);
+        }
+        let mut child = command
+            .spawn()
+            .context("failed to start conditional branch deletion")?;
+        let mut stderr = child
+            .stderr
+            .take()
+            .context("missing ref transaction diagnostics")?;
+        // Reference-transaction hooks can fill stderr before Git acknowledges prepare.
+        let diagnostics = std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            stderr.read_to_end(&mut bytes).map(|_| bytes)
+        });
+        let mut input = child
+            .stdin
+            .take()
+            .context("missing ref transaction input")?;
+        let mut output = BufReader::new(
+            child
+                .stdout
+                .take()
+                .context("missing ref transaction output")?,
+        );
+        let result = (|| -> Result<()> {
+            writeln!(input, "start\ndelete {reference} {expected}\nprepare")?;
+            input.flush()?;
+            for expected_reply in ["start: ok\n", "prepare: ok\n"] {
+                let mut reply = String::new();
+                output.read_line(&mut reply)?;
+                anyhow::ensure!(
+                    reply == expected_reply,
+                    "conditional deletion of {branch} could not prepare; rerun git wipe"
+                );
+            }
+            // --no-deref alone can delete a symbolic ref with a matching resolved OID.
+            // Once prepared, Git holds the ref lock, so this type check cannot race a Git writer.
+            self.check_branch_tip(branch, expected)?;
+            if self
+                .worktree_list()?
+                .iter()
+                .any(|wt| wt.branch.as_deref() == Some(branch))
+            {
+                return Err(UnsafeBranchDeletion {
+                    branch: branch.into(),
+                    reason: "it is checked out in a registered worktree",
+                }
+                .into());
+            }
+            // Git removes the reflog in the same operation as the conditional ref deletion.
+            writeln!(input, "commit")?;
+            input.flush()?;
+            Ok(())
+        })();
+        // EOF without commit aborts and releases locks even when a safety probe failed.
+        drop(input);
+        let mut completed = child
+            .wait_with_output()
+            .context("failed to wait for conditional branch deletion")?;
+        completed.stderr = diagnostics
+            .join()
+            .map_err(|_| anyhow::anyhow!("failed to collect ref transaction diagnostics"))??;
+        if !completed.status.success() {
+            return Err(command_error("git", &args, &completed).into());
+        }
+        result
+    }
+
+    /// Return true if a local branch ref exists.
+    #[cfg(test)]
     pub fn branch_exists(&self, branch: &str) -> Result<bool> {
         self.run_exit_code(&[
             "show-ref",
@@ -1082,18 +1220,6 @@ impl Git {
     pub fn worktree_unlock(&self, path: &Path) -> Result<()> {
         let path = path_arg(path)?;
         self.run(&["worktree", "unlock", path])?;
-        Ok(())
-    }
-
-    /// Prune stale worktree administrative entries.
-    ///
-    /// `wt remove` may fall back to `git worktree remove` on cross-filesystem
-    /// worktrees and can leave the worktree's git metadata registered even
-    /// after its directory is gone. A stale registration makes `git branch -D`
-    /// fail with "cannot delete branch used by worktree", so prune before
-    /// deleting a branch whose worktree `wt` claims to have removed.
-    pub fn worktree_prune(&self) -> Result<()> {
-        self.run(&["worktree", "prune"])?;
         Ok(())
     }
 
@@ -1300,20 +1426,23 @@ impl Git {
     ///
     /// Uses `--foreground` to wait for hooks to complete and `--yes` to skip
     /// wt's approval prompts (git-wipe already confirmed with the user).
-    /// `wt` deletes the associated branch itself; git-wipe skips its own
-    /// `git branch -D` for branches removed this way.
-    ///
-    /// When `force` is true, passes `--force` so removal succeeds despite
-    /// untracked/uncommitted changes. When `force_delete` is true, passes
-    /// `--force-delete` so branch deletion succeeds even when the branch has
-    /// commits not merged into a target.
-    pub fn worktrunk_remove(&self, target: &str, force: bool, force_delete: bool) -> Result<()> {
-        let mut args: Vec<&str> = vec!["remove", target, "--foreground", "--yes"];
+    /// Capability detection supports versions advertising branch retention;
+    /// older versions fail closed rather than deleting an unauthorized tip.
+    pub fn worktrunk_remove(&self, target: &str, force: bool) -> Result<()> {
+        let help = self.run_wt(&["remove", "--help"])?;
+        anyhow::ensure!(
+            help.contains("--no-delete-branch"),
+            "installed Worktrunk cannot retain branches; upgrade wt to a version supporting remove --no-delete-branch or use --no-worktrunk"
+        );
+        let mut args: Vec<&str> = vec![
+            "remove",
+            target,
+            "--foreground",
+            "--yes",
+            "--no-delete-branch",
+        ];
         if force {
             args.push("--force");
-        }
-        if force_delete {
-            args.push("--force-delete");
         }
         self.run_wt(&args)?;
         Ok(())
@@ -1635,6 +1764,7 @@ pub struct Worktree {
 /// `*` marks the current branch and those entries are **excluded** from the
 /// result. `+` marks branches checked out in other linked worktrees; only its
 /// `+ ` prefix is stripped and the branch is kept.
+#[cfg(test)]
 fn parse_branch_list(output: &str) -> Vec<String> {
     output
         .lines()
@@ -2409,11 +2539,121 @@ locked work in progress, do not remove
         let branches = git.local_branches()?;
         assert!(branches.contains(&"feature/to-delete".to_string()));
 
-        git.branch_delete("feature/to-delete")?;
+        let expected = git.ref_tips("refs/heads/")?["feature/to-delete"].clone();
+        git.branch_delete("feature/to-delete", &expected)?;
 
         let branches = git.local_branches()?;
         assert!(!branches.contains(&"feature/to-delete".to_string()));
 
+        Ok(())
+    }
+
+    #[test]
+    fn conditional_deletion_preserves_changed_tips_config_and_reflogs() -> Result<()> {
+        let (dir, git) = crate::test_helpers::init_repo_with_branches()?;
+        let branch = "feature/done";
+        let expected = git.ref_tips("refs/heads/")?[branch].clone();
+        git.config_set("branch.feature/done.description", "keep until deleted")?;
+        git.run(&["update-ref", "refs/heads/feature/done", "feature/wip"])?;
+        let reflog = dir.path().join(".git/logs/refs/heads/feature/done");
+        let before = std::fs::read(&reflog)?;
+        assert!(git.branch_delete(branch, &expected).is_err());
+        assert_eq!(std::fs::read(&reflog)?, before);
+        assert_eq!(
+            git.config_get("branch.feature/done.description")?
+                .as_deref(),
+            Some("keep until deleted")
+        );
+        let actual = git.ref_tips("refs/heads/")?[branch].clone();
+        // A direct stale CAS must fail even without the preliminary check.
+        assert!(
+            git.run(&[
+                "update-ref",
+                "--no-deref",
+                "-d",
+                "refs/heads/feature/done",
+                &expected
+            ])
+            .is_err()
+        );
+        assert_eq!(git.ref_tips("refs/heads/")?[branch], actual);
+        git.branch_delete(branch, &actual)?;
+        assert!(!reflog.exists());
+        assert_eq!(git.config_get("branch.feature/done.description")?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn conditional_deletion_refuses_registered_checkouts_even_when_the_directory_is_missing()
+    -> Result<()> {
+        let (dir, git) = crate::test_helpers::init_repo_with_branches()?;
+        let expected = git.ref_tips("refs/heads/")?["feature/done"].clone();
+        let wt = dir.path().join("linked");
+        git.run(&["worktree", "add", path_arg(&wt)?, "feature/done"])?;
+        git.config_set("branch.feature/done.description", "keep")?;
+        let reflog = dir.path().join(".git/logs/refs/heads/feature/done");
+        let before = std::fs::read(&reflog)?;
+        for missing in [false, true] {
+            if missing {
+                std::fs::remove_dir_all(&wt)?;
+            }
+            let error = git.branch_delete("feature/done", &expected).unwrap_err();
+            assert!(error.to_string().contains("registered worktree"), "{error}");
+            assert_eq!(std::fs::read(&reflog)?, before);
+            assert_eq!(
+                git.config_get("branch.feature/done.description")?
+                    .as_deref(),
+                Some("keep")
+            );
+        }
+        let main = git.ref_tips("refs/heads/")?["main"].clone();
+        assert!(git.branch_delete("main", &main).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn conditional_deletion_refuses_symbolic_branches_without_touching_the_target() -> Result<()> {
+        let (_dir, git) = crate::test_helpers::init_repo()?;
+        git.run(&["symbolic-ref", "refs/heads/alias", "refs/heads/main"])?;
+        git.config_set("branch.alias.description", "keep")?;
+        let expected = git.ref_tips("refs/heads/")?["main"].clone();
+        assert!(
+            git.branch_delete("alias", &expected)
+                .unwrap_err()
+                .to_string()
+                .contains("symbolic ref")
+        );
+        assert_eq!(
+            git.run(&["symbolic-ref", "refs/heads/alias"])?,
+            "refs/heads/main"
+        );
+        assert_eq!(git.ref_tips("refs/heads/")?["main"], expected);
+        assert_eq!(
+            git.config_get("branch.alias.description")?.as_deref(),
+            Some("keep")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn conditional_deletion_cleans_only_the_literal_branch_section() -> Result<()> {
+        let (_dir, git) = crate::test_helpers::init_repo()?;
+        git.run(&["branch", "topic.one"])?;
+        git.config_set("branch.topic.one.description", "remove")?;
+        git.config_set("branch.topicXone.description", "keep")?;
+        git.config_set("branch.topic.one.child.description", "keep child")?;
+        let expected = git.ref_tips("refs/heads/")?["topic.one"].clone();
+        git.branch_delete("topic.one", &expected)?;
+        assert_eq!(git.config_get("branch.topic.one.description")?, None);
+        assert_eq!(
+            git.config_get("branch.topicXone.description")?.as_deref(),
+            Some("keep")
+        );
+        assert_eq!(
+            git.config_get("branch.topic.one.child.description")?
+                .as_deref(),
+            Some("keep child")
+        );
         Ok(())
     }
 

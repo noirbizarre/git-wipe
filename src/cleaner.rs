@@ -449,6 +449,8 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
 
     report.local.skipped = opts.remote_only;
     if !opts.remote_only {
+        // Gone-upstream candidates need the same pre-analysis identity as merged ones.
+        let gone_tips = git.ref_tips("refs/heads/")?;
         let merged = ui.spinner("Scanning local branches…", || {
             find_merged_local(git, &filter, opts.effort, opts.jobs, forge)
         })?;
@@ -457,6 +459,7 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
         for warning in &merged.warnings {
             warn(ui, &mut report, warning);
         }
+        let mut expected_tips = merged.expected_tips;
         let pr_merged = merged.pr_merged;
         let pr_closed = merged.pr_closed;
         let forge_decided = merged.forge_answered;
@@ -476,8 +479,9 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                 let fresh = git.branch_upstream(&branch)?.is_some_and(|(remote, _)| {
                     remote == "." || refreshed_remotes.contains(&remote)
                 });
-                if fresh || opts.dry_run {
+                if (fresh || opts.dry_run) && gone_tips.contains_key(&branch) {
                     stale |= !fresh;
+                    expected_tips.insert(branch.clone(), gone_tips[&branch].clone());
                     gone.push(branch);
                 }
             }
@@ -788,39 +792,8 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
 
             // --- Detect worktrees that would fail a plain removal ---
             //
-            // For each selected merged branch whose worktree is unlocked,
-            // check whether the worktree is dirty (untracked / uncommitted
-            // changes) or whether the branch has commits not contained in any
-            // merge target (relevant for `wt remove`, which refuses unmerged
-            // branches without `--force-delete`). Orphans receive the same
-            // explicit authorization below, using their path as identity.
-            let targets_for_unmerged = if opts.use_worktrunk {
-                match resolve_merge_targets(git, &filter) {
-                    Ok(targets) => targets,
-                    Err(e) => {
-                        warn(
-                            ui,
-                            &mut report,
-                            format!(
-                                "Could not resolve merge targets, \
-                                 treating worktree branches as unmerged: {e}"
-                            ),
-                        );
-                        Vec::new()
-                    }
-                }
-            } else {
-                Vec::new()
-            };
-
-            // (branch, force, force_delete)
-            let mut problematic: Vec<(String, bool, bool)> = Vec::new();
-            // Branches whose commit SHAs are not reachable from any merge
-            // target (squash-merged, cherry-picked, or selected on the strength
-            // of a deleted upstream). These are auto force-deleted without a
-            // second prompt: the user already selected them and there is no
-            // uncommitted work at risk.
-            let mut auto_force: Vec<String> = Vec::new();
+            // Only dirty worktrees need additional authorization; backends retain branches.
+            let mut problematic: Vec<String> = Vec::new();
 
             // Split in two: pick the worktrees worth inspecting (no git calls,
             // so it stays here), then probe them concurrently.
@@ -835,11 +808,10 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
             // in candidate order, so `--jobs` cannot reshuffle the output.
             struct Scan {
                 dirty: bool,
-                unmerged: bool,
                 warnings: Vec<Message>,
             }
 
-            let scans = parallel::map(&to_scan, opts.jobs, |_, (branch, wt)| {
+            let scans = parallel::map(&to_scan, opts.jobs, |_, (_, wt)| {
                 let mut warnings = Vec::new();
                 let dirty = match git.worktree_dirty(&wt.path, !opts.no_ignore_locks) {
                     Ok(v) => v,
@@ -852,29 +824,7 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                         false
                     }
                 };
-                let unmerged = if opts.use_worktrunk {
-                    match git.branch_has_unmerged_commits(branch, &targets_for_unmerged) {
-                        Ok(v) => v,
-                        Err(e) => {
-                            // Assume unmerged: that only means the worktree is
-                            // surfaced for explicit confirmation rather than
-                            // silently force-removed.
-                            warnings.push(
-                                Message::new("Could not check whether ")
-                                    .value(branch)
-                                    .text(format!(" has unmerged commits: {e}")),
-                            );
-                            true
-                        }
-                    }
-                } else {
-                    false
-                };
-                Scan {
-                    dirty,
-                    unmerged,
-                    warnings,
-                }
+                Scan { dirty, warnings }
             });
 
             for ((branch, _), scan) in to_scan.iter().zip(scans) {
@@ -883,11 +833,7 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                 }
                 if scan.dirty {
                     // Real data-loss risk: always confirm.
-                    problematic.push(((*branch).clone(), scan.dirty, scan.unmerged));
-                } else if scan.unmerged {
-                    // Commits not reachable from target (squash / cherry-pick /
-                    // deleted upstream). Auto force-delete; no prompt.
-                    auto_force.push((*branch).clone());
+                    problematic.push((*branch).clone());
                 }
             }
 
@@ -899,36 +845,19 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
             // every entry interactively, and non-interactively (`--yes`) it is
             // what decides between force-removing everything and skipping it
             // all. `--yes` on its own never destroys a dirty worktree.
-            let mut force_map: HashMap<String, (bool, bool)> = HashMap::new();
+            let mut force_map: HashSet<String> = HashSet::new();
             let mut skip_set: HashSet<String> = HashSet::new();
-            // Auto force-delete branches whose commits are unreachable from any
-            // target: no prompt, but surface the action so the user can see
-            // what's happening.
-            for branch in &auto_force {
-                force_map.insert(branch.clone(), (false, true));
-                ui.muted(&format!(
-                    "Auto force-deleting {}; commits not reachable from any merge target.",
-                    console::style(branch).for_stderr().cyan()
-                ));
-            }
             if !problematic.is_empty() {
-                let f_values: Vec<String> = problematic.iter().map(|(b, _, _)| b.clone()).collect();
+                let f_values = problematic.clone();
                 let f_labels: Vec<String> = problematic
                     .iter()
-                    .map(|(b, _, _)| {
+                    .map(|b| {
                         let wt = &wt_map[b];
                         format!("{b} ({})", tilde_path(&wt.path))
                     })
                     .collect();
-                let f_hints: Vec<String> = problematic
-                    .iter()
-                    .map(|(_, dirty, unmerged)| match (*dirty, *unmerged) {
-                        (true, true) => "dirty + unmerged commits".to_string(),
-                        (true, false) => "dirty".to_string(),
-                        (false, true) => "unmerged commits".to_string(),
-                        _ => String::new(),
-                    })
-                    .collect();
+                let f_hints: Vec<String> =
+                    problematic.iter().map(|_| "dirty".to_string()).collect();
                 let f_defaults: Vec<bool> = vec![opts.force; problematic.len()];
 
                 let f_selected = if opts.yes {
@@ -948,9 +877,9 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                     )?
                 };
                 let f_selected_set: HashSet<String> = f_selected.into_iter().collect();
-                for (branch, dirty, unmerged) in &problematic {
+                for branch in &problematic {
                     if f_selected_set.contains(branch) {
-                        force_map.insert(branch.clone(), (*dirty, *unmerged));
+                        force_map.insert(branch.clone());
                     } else {
                         let wt = &wt_map[branch];
                         skip_set.insert(branch.clone());
@@ -978,10 +907,6 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
 
             // --- Process the selections ---
 
-            // Track branches whose worktree was removed via worktrunk
-            // (wt deletes the branch itself, so phase 3 must skip them).
-            let mut wt_handled_branches: HashSet<String> = HashSet::new();
-
             // 1. Remove worktrees for selected merged branches first.
             if !opts.no_worktrees {
                 let mut wt_removed = 0usize;
@@ -998,8 +923,14 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                         if worktree_guard(wt, &young, &small, &busy).is_some() {
                             continue; // already reported above
                         }
-                        let (force, force_delete) =
-                            force_map.get(branch).copied().unwrap_or((false, false));
+                        let force = force_map.contains(branch);
+                        // Selection can take arbitrarily long; do not remove a changed checkout.
+                        if let Err(e) = git.check_branch_tip(branch, &expected_tips[branch]) {
+                            fail(ui, &mut report, "remove worktree for", branch, &e);
+                            skip_set.insert(branch.clone());
+                            branch_status.insert(branch.clone(), ItemStatus::Failed);
+                            continue;
+                        }
                         if let Some(mut locked) = pending_locks.remove(&wt.path) {
                             if let Some(entry) =
                                 resolve_stale_lock(git, ui, &mut report, opts.dry_run, &mut locked)
@@ -1024,9 +955,6 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                                 "Would remove worktree {}.",
                                 console::style(tilde_path(&wt.path)).for_stderr().cyan()
                             ));
-                            if opts.use_worktrunk {
-                                wt_handled_branches.insert(branch.clone());
-                            }
                             report.local.worktrees.push(WorktreeEntry {
                                 path: path_string(&wt.path),
                                 branch: Some(branch.clone()),
@@ -1047,9 +975,9 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                                         wt,
                                         opts.use_worktrunk,
                                         force,
-                                        force_delete,
                                         !opts.no_ignore_locks,
                                         false,
+                                        Some((branch, &expected_tips[branch])),
                                     )
                                 },
                             );
@@ -1058,9 +986,6 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                                     wt_removed += 1;
                                     if let Some(&bytes) = sizes.get(&wt.path) {
                                         freed_bytes += bytes;
-                                    }
-                                    if opts.use_worktrunk {
-                                        wt_handled_branches.insert(branch.clone());
                                     }
                                     ui.success(&format!(
                                         "{} removed.",
@@ -1172,9 +1097,9 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                                     wt,
                                     opts.use_worktrunk,
                                     force,
-                                    false,
                                     !opts.no_ignore_locks,
                                     true,
+                                    None,
                                 )
                             },
                         );
@@ -1216,16 +1141,7 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
             }
 
             // 3. Delete the selected branches.
-            //
-            // Branches whose worktree was removed via worktrunk are normally
-            // deleted by `wt remove` itself. However, `wt`'s merge check is
-            // narrower than git-wipe's (it only considers the local default
-            // branch / its upstream and caps its walk for speed), so it may
-            // leave behind a branch git-wipe considers merged. For such
-            // branches we verify the ref is actually gone and delete it
-            // ourselves if it survived. Branches whose worktree the user chose
-            // not to force-remove, or that a guard (locked, too young, too
-            // small) left in place, are skipped.
+            // Both backends retain refs so only the shared CAS can delete them.
             for branch in &candidates {
                 let key = format!("branch:{branch}");
                 if !selected.contains(&key) {
@@ -1252,44 +1168,7 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                     branch_status.insert(branch.clone(), ItemStatus::DryRun);
                     continue;
                 }
-                if wt_handled_branches.contains(branch) {
-                    // `wt remove` was responsible for deleting this branch.
-                    // Confirm it actually did; if the branch survives, delete
-                    // it ourselves (branch_delete uses -D, and the branch is
-                    // already proven merged by git-wipe).
-                    match git.branch_exists(branch) {
-                        Ok(false) => {
-                            total_deleted += 1;
-                            branch_status.insert(branch.clone(), ItemStatus::Deleted);
-                            continue;
-                        }
-                        Ok(true) => {
-                            // `wt` may have left stale worktree metadata (e.g.
-                            // its cross-filesystem `git worktree remove`
-                            // fallback), which blocks branch deletion with
-                            // "cannot delete branch used by worktree". Prune
-                            // any now-missing worktree registrations first so
-                            // the -D can succeed.
-                            let _ = git.worktree_prune();
-                            match git.branch_delete(branch) {
-                                Ok(()) => {
-                                    total_deleted += 1;
-                                    branch_status.insert(branch.clone(), ItemStatus::Deleted);
-                                }
-                                Err(e) => {
-                                    fail(ui, &mut report, "delete", branch, &e);
-                                    branch_status.insert(branch.clone(), ItemStatus::Failed);
-                                }
-                            }
-                        }
-                        Err(e) => {
-                            fail(ui, &mut report, "verify the existence of", branch, &e);
-                            branch_status.insert(branch.clone(), ItemStatus::Failed);
-                        }
-                    }
-                    continue;
-                }
-                match git.branch_delete(branch) {
+                match git.branch_delete(branch, &expected_tips[branch]) {
                     Ok(()) => {
                         total_deleted += 1;
                         branch_status.insert(branch.clone(), ItemStatus::Deleted);
@@ -1712,21 +1591,15 @@ fn format_too_small_skip_message(wt: &Worktree, min_size: Size) -> String {
 /// Remove a single worktree, optionally using worktrunk to trigger hooks.
 ///
 /// When `force` is true, passes `--force` so removal succeeds despite
-/// untracked / uncommitted changes. When `force_delete` is true (worktrunk
-/// only), passes `--force-delete` so `wt remove`'s branch deletion succeeds
-/// even if the branch has unmerged commits.
-///
-/// Plain `git worktree remove` has no equivalent of `--force-delete`; its
-/// `--force` flag already covers the dirty case and the subsequent
-/// `git branch -D` in phase 3 handles unmerged-branch deletion.
+/// untracked / uncommitted changes. Branch deletion is always a separate CAS.
 fn remove_worktree(
     git: &Git,
     wt: &Worktree,
     use_worktrunk: bool,
     force: bool,
-    force_delete: bool,
     ignore_locks: bool,
     orphan: bool,
+    expected_tip: Option<(&str, &str)>,
 ) -> Result<()> {
     // Recheck immediately before automatic force: a prior clean scan is not authorization
     // to discard an edit made while the user was answering prompts.
@@ -1751,6 +1624,10 @@ fn remove_worktree(
         );
         changes.changed
     };
+    // Status probes can run hooks/filters; validate after them as well as before unlocking.
+    if let Some((branch, expected)) = expected_tip {
+        git.check_branch_tip(branch, expected)?;
+    }
     if use_worktrunk {
         // `wt remove` takes a branch or a path in the same slot; fall back to
         // the path for detached-HEAD worktrees and orphans.
@@ -1758,7 +1635,7 @@ fn remove_worktree(
             Some(branch) => branch,
             None => crate::git::path_arg(&wt.path)?,
         };
-        git.worktrunk_remove(target, force, force_delete)
+        git.worktrunk_remove(target, force)
     } else {
         git.worktree_remove(&wt.path, force)
     }
@@ -1844,7 +1721,7 @@ mod tests {
             .find(|wt| wt.branch.as_deref() == Some("feature/locked-wt"))
             .expect("fixture branch should have a registered worktree");
         std::fs::write(path.join("authored.txt"), "keep me")?;
-        assert!(remove_worktree(&git, &wt, false, false, false, true, false).is_err());
+        assert!(remove_worktree(&git, &wt, false, false, true, false, None).is_err());
         assert_eq!(
             std::fs::read_to_string(path.join("authored.txt"))?,
             "keep me"
@@ -3548,12 +3425,8 @@ mod tests {
     }
 
     #[test]
-    fn run_auto_force_squash_merged_worktree_no_prompt() -> Result<()> {
-        // A squash-merged branch is detected as merged by find_merged_local
-        // but reported as having unmerged commits by branch_has_unmerged_commits.
-        // With use_worktrunk=true and a clean worktree, the cleaner should
-        // auto force-delete (set force_delete=true) without surfacing a second
-        // prompt. Using dry_run=true so no `wt` binary call is attempted.
+    fn run_previews_squash_merged_worktrees_without_an_extra_prompt() -> Result<()> {
+        // Clean squash merges need no extra authorization just because ancestry differs.
         let (dir, _git) = crate::test_helpers::init_repo()?;
         let path = dir.path();
 
@@ -3570,7 +3443,6 @@ mod tests {
         opts.use_worktrunk = true;
         opts.dry_run = true;
 
-        // Should run without error and exercise the auto_force code path.
         run(&git, &config, &ui, &opts)?;
 
         // Dry-run preserves everything.
@@ -3584,11 +3456,8 @@ mod tests {
     }
 
     #[test]
-    fn run_dirty_and_unmerged_goes_to_prompt_not_auto_force() -> Result<()> {
-        // When a worktree is BOTH dirty and unmerged (squash-merged), the
-        // dirty path wins: the entry must reach the second prompt rather
-        // than being auto force-deleted. With opts.yes=true the prompt is
-        // auto-confirmed, which under dry_run leaves everything in place.
+    fn run_keeps_dirty_squash_merged_worktrees_without_explicit_force() -> Result<()> {
+        // Merge evidence authorizes deleting commits, never uncommitted files.
         let (dir, _git) = crate::test_helpers::init_repo()?;
         let path = dir.path();
 
@@ -3626,17 +3495,8 @@ mod tests {
     // platform-independent.
     #[cfg(unix)]
     #[test]
-    fn run_worktrunk_deletes_branch_wt_leaves_behind() -> Result<()> {
-        // Regression test: when worktrunk removes a worktree but leaves the
-        // branch behind (because `wt`'s merge check is narrower than
-        // git-wipe's), git-wipe must delete the surviving branch itself.
-        //
-        // Reproduced by merging the feature into a non-default protected
-        // target ("develop"). git-wipe detects it as merged (develop is
-        // protected), but `wt remove` checks only the default branch ("main")
-        // and so refuses to delete the branch without `-D`.
-        //
-        // Requires the real `wt` binary; skipped otherwise.
+    fn run_worktrunk_uses_shared_deletion_for_nondefault_merge_targets() -> Result<()> {
+        // Worktrunk's default merge target must not override git-wipe's analysis.
         if !worktrunk_installed() {
             return Ok(());
         }
@@ -3707,8 +3567,8 @@ mod tests {
 
         run(&git, &config, &ui, &opts)?;
 
-        // The worktree registration is gone: `wt` removed the worktree and
-        // git-wipe pruned any stale metadata. (The directory itself may linger
+        // The worktree registration is gone: `wt` removed the worktree.
+        // (The directory itself may linger
         // briefly depending on `wt`'s platform-specific cleanup — e.g. its
         // trash/background rm — so assert on git's view rather than the path.)
         let still_registered = git

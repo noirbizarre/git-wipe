@@ -303,6 +303,65 @@ fn assert_path_and_status_colors(session: &Session, status: &str) {
 }
 
 #[test]
+fn a_gone_upstream_tip_changed_during_selection_keeps_its_worktree() {
+    let dir = candidates();
+    std::fs::write(dir.path().join("linked-alpha/new.txt"), "unmerged work").unwrap();
+    git(&dir, &["-C", "linked-alpha", "add", "new.txt"]);
+    git(
+        &dir,
+        &["-C", "linked-alpha", "commit", "-m", "unmerged work"],
+    );
+    git(&dir, &["config", "branch.alpha.remote", "."]);
+    git(
+        &dir,
+        &["config", "branch.alpha.merge", "refs/heads/deleted"],
+    );
+    let mut session = clean(&dir);
+    session.expect("upstream gone + worktree");
+    git(
+        &dir,
+        &[
+            "-C",
+            "linked-alpha",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "concurrent work",
+        ],
+    );
+    let expected = git(&dir, &["rev-parse", "alpha"]);
+    session.send(b"\r");
+    session.finish(true);
+    assert_eq!(git(&dir, &["rev-parse", "alpha"]), expected);
+    assert!(dir.path().join("linked-alpha/new.txt").exists());
+    assert!(session.text().contains("tip changed since analysis"));
+}
+
+#[test]
+fn a_tip_changed_during_selection_keeps_its_branch_and_worktree() {
+    let dir = candidates();
+    let mut session = clean(&dir);
+    session.expect("branch + worktree");
+    git(
+        &dir,
+        &[
+            "-C",
+            "linked-alpha",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "concurrent work",
+        ],
+    );
+    let expected = git(&dir, &["rev-parse", "alpha"]);
+    session.send(b"\r");
+    session.finish(true);
+    assert_eq!(git(&dir, &["rev-parse", "alpha"]), expected);
+    assert!(dir.path().join("linked-alpha").exists());
+    assert!(session.text().contains("tip changed since analysis"));
+}
+
+#[test]
 fn accepting_defaults_deletes_values_rather_than_display_labels() {
     let dir = candidates();
     let mut session = clean(&dir);
@@ -388,7 +447,7 @@ fn removal_spinners_color_branch_and_orphan_worktree_paths() {
             let bin = tempfile::tempdir().unwrap();
             let wt = bin.path().join("wt");
             // Wait for terminal input so the spinner remains observable without timing sleeps.
-            std::fs::write(&wt, "#!/bin/sh\nif [ \"$1\" = --version ]; then exit 0; fi\nread -r answer </dev/tty\nexec git worktree remove --force ./linked-alpha\n").unwrap();
+            std::fs::write(&wt, "#!/bin/sh\nif [ \"$1\" = --version ]; then exit 0; fi\nif [ \"$2\" = --help ]; then echo --no-delete-branch; exit 0; fi\nread -r answer </dev/tty\nexec git worktree remove --force ./linked-alpha\n").unwrap();
             std::fs::set_permissions(&wt, std::os::unix::fs::PermissionsExt::from_mode(0o755))
                 .unwrap();
             let mut args = vec![
@@ -421,7 +480,7 @@ fn removal_spinners_color_branch_and_orphan_worktree_paths() {
 }
 
 #[test]
-fn automatic_force_deletion_reports_the_branch_without_its_worktree_path() {
+fn worktrunk_dry_run_reports_shared_branch_deletion_without_its_worktree_path() {
     let dir = init_repo();
     configure(&dir);
     git(&dir, &["checkout", "-b", "feature/squashed"]);
@@ -457,11 +516,11 @@ fn automatic_force_deletion_reports_the_branch_without_its_worktree_path() {
         let screen = session.screen();
         let notice = screen
             .lines()
-            .find(|line| line.contains("Auto force-deleting"))
-            .expect("automatic force deletion is explained");
+            .find(|line| line.contains("Would delete local branch"))
+            .expect("shared branch deletion is previewed");
         assert_eq!(
             notice.trim(),
-            "Auto force-deleting feature/squashed; commits not reachable from any merge target."
+            "(dry-run) Would delete local branch feature/squashed."
         );
         assert_eq!(
             session.text().contains("\x1b[36mfeature/squashed\x1b[0m"),
