@@ -103,7 +103,8 @@ pub struct Cli {
 
     /// Output a single JSON document to stdout (implies --yes)
     ///
-    /// Human-readable output is suppressed; piped JSON is compact and uncolored.
+    /// Human-readable output is suppressed, except --verbose command logs on
+    /// stderr. Piped JSON is compact and uncolored.
     #[arg(long, global = true)]
     pub json: bool,
 

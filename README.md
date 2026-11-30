@@ -265,7 +265,8 @@ disables ANSI styling in every command.
 
 ### JSON output
 
-`--json` prints a single document describing what was detected and done, with no human-readable logs.
+`--json` prints a single document to stdout describing what was detected and done.
+Human-readable logs are suppressed, except that `--verbose` still prints command logs to stderr.
 Output is formatted and colored on supported terminals, compact and uncolored when piped.
 Use `NO_COLOR` or `--no-color` to disable colors.
 
