@@ -15,8 +15,8 @@ use crate::git::{Git, Worktree};
 
 /// Find worktrees whose branch no longer exists locally.
 ///
-/// Worktrees holding an ignored branch are skipped: git-wipe must not touch
-/// them even if their branch ref has disappeared.
+/// Worktrees holding an ignored or protected branch are skipped: the recorded
+/// branch name retains its protection even if its ref has disappeared.
 pub fn find_orphan_worktrees(git: &Git, filter: &Filter) -> Result<Vec<Worktree>> {
     let worktrees = git.worktree_list()?;
     let local_branches = git.local_branches()?;
@@ -29,7 +29,7 @@ pub fn find_orphan_worktrees(git: &Git, filter: &Filter) -> Result<Vec<Worktree>
                 return false;
             }
             match &wt.branch {
-                Some(branch) => !filter.is_ignored(branch) && !local_branches.contains(branch),
+                Some(branch) => !filter.is_excluded(branch) && !local_branches.contains(branch),
                 // Detached HEAD worktrees are not considered orphans
                 None => false,
             }

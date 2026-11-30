@@ -906,6 +906,90 @@ fn piped_and_redirected_json_stay_compact_even_with_forced_colors() {
 }
 
 #[test]
+fn orphan_protection_follows_recorded_names_while_an_eligible_orphan_is_removed() {
+    let dir = init_repo();
+    configure(&dir);
+    for args in [
+        vec!["config", "--add", "wipe.protected", "protected/*"],
+        vec!["config", "branch.flag-protected.wipe-protected", "true"],
+        vec!["config", "--add", "wipe.ignore", "ignored/*"],
+        vec!["config", "branch.flag-ignored.wipe-ignored", "true"],
+    ] {
+        assert!(
+            StdCommand::new("git")
+                .args(args)
+                .current_dir(dir.path())
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let branches = [
+        "protected/orphan",
+        "flag-protected",
+        "ignored/orphan",
+        "flag-ignored",
+        "eligible",
+    ];
+    let mut paths = Vec::new();
+    for (index, branch) in branches.iter().enumerate() {
+        let path = dir.path().join(format!("checkout-{index}"));
+        // Identical checkouts isolate branch-name policy from content and merge status.
+        assert!(
+            StdCommand::new("git")
+                .args(["worktree", "add", "-b", branch])
+                .arg(&path)
+                .arg("main")
+                .current_dir(dir.path())
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            StdCommand::new("git")
+                .args(["update-ref", "-d", &format!("refs/heads/{branch}")])
+                .current_dir(dir.path())
+                .status()
+                .unwrap()
+                .success()
+        );
+        paths.push(path);
+    }
+    let output = Command::new(assert_cmd::cargo::cargo_bin!("git-wipe"))
+        .current_dir(dir.path())
+        .args([
+            "--json",
+            "--force",
+            "--no-fetch",
+            "--no-pull",
+            "--local-only",
+            "--no-worktrunk",
+        ])
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    let doc: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(doc["errors"], serde_json::json!([]), "{doc}");
+    assert_eq!(
+        doc["local"]["worktrees"].as_array().unwrap().len(),
+        1,
+        "{doc}"
+    );
+    assert_eq!(doc["local"]["worktrees"][0]["branch"], "eligible", "{doc}");
+    assert_eq!(doc["local"]["worktrees"][0]["status"], "removed", "{doc}");
+    for (branch, path) in branches.iter().zip(paths) {
+        assert_eq!(path.exists(), *branch != "eligible", "{branch}: {doc}");
+        if *branch != "eligible" {
+            assert_eq!(
+                std::fs::read_to_string(path.join("README.md")).unwrap(),
+                "# test"
+            );
+        }
+    }
+}
+
+#[test]
 fn dirty_orphan_worktrees_require_force_in_unattended_runs() {
     for json in [false, true] {
         for staged in [false, true] {
