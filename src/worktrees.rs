@@ -105,7 +105,8 @@ fn last_real_change(git: &Git, path: &Path) -> Option<SystemTime> {
     let files = git.worktree_files(path).ok()?;
     let newest_file = files
         .iter()
-        .filter_map(|f| fs::metadata(path.join(f)).ok()?.modified().ok())
+        // Checkout freshness belongs to the link, not an unrelated external target.
+        .filter_map(|f| fs::symlink_metadata(path.join(f)).ok()?.modified().ok())
         .max();
 
     let head_date = git
@@ -182,6 +183,40 @@ mod tests {
     use super::*;
     use crate::config::Config;
     use std::process::Command;
+
+    #[cfg(unix)]
+    #[test]
+    fn fresh_symlink_only_worktrees_stay_young_regardless_of_their_targets() -> Result<()> {
+        for dangling in [false, true] {
+            let (_dir, git, wt_path) = crate::test_helpers::init_repo_with_worktree()?;
+            let wt = worktree(&git)?;
+            let wt_dir = Path::new(&wt_path);
+            backdate_head(wt_dir, 2 * 24 * 3600)?;
+            // No ordinary checkout file may mask a lost symlink mtime.
+            fs::remove_file(wt_dir.join("README.md"))?;
+            let external = tempfile::tempdir()?;
+            let target = external.path().join("target");
+            if !dangling {
+                fs::write(&target, "old external content")?;
+                backdate_file(&target, 2 * 24 * 3600)?;
+            }
+            std::os::unix::fs::symlink(&target, wt_dir.join("link"))?;
+
+            assert!(
+                is_too_young(&git, &wt, "1d".parse()?),
+                "dangling={dangling}"
+            );
+            let before = last_real_change(&git, wt_dir).expect("checkout age");
+            // A future target mtime makes accidental target-following deterministic.
+            fs::write(&target, "changed external content")?;
+            fs::File::options()
+                .write(true)
+                .open(&target)?
+                .set_modified(SystemTime::now() + Duration::from_secs(3600))?;
+            assert_eq!(last_real_change(&git, wt_dir), Some(before));
+        }
+        Ok(())
+    }
 
     #[test]
     fn recently_changed_quoted_files_keep_an_old_commit_worktree_young() -> Result<()> {
