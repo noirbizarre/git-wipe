@@ -19,7 +19,7 @@ use crate::message::Message;
 use crate::parallel;
 
 /// Build a `GlobSet` from a list of glob patterns.
-fn build_matcher(patterns: &[String]) -> Result<GlobSet> {
+pub(crate) fn build_matcher(patterns: &[String]) -> Result<GlobSet> {
     let mut builder = GlobSetBuilder::new();
     for pattern in patterns {
         builder.add(Glob::new(pattern)?);

@@ -926,6 +926,38 @@ fn clearing_search_then_cancelling_does_not_delete_anything() {
 }
 
 #[test]
+fn invalid_setup_globs_leave_first_run_and_existing_configuration_untouched() {
+    for configured in [false, true] {
+        for key in ["protected", "ignore"] {
+            let dir = init_repo();
+            if configured {
+                configure(&dir);
+            }
+            let path = dir.path().join(".git/config");
+            let before = std::fs::read(&path).unwrap();
+            let mut session = Session::start(&dir, &["setup", "--no-color"]);
+            session.expect("Which branches should be protected from deletion?");
+            session.send(b"\r");
+            session.expect("Additional patterns to protect");
+            session.send(if key == "protected" { b"[\r" } else { b"\r" });
+            session.expect("Branch patterns to ignore entirely");
+            session.send(if key == "ignore" { b"[\r" } else { b"\r" });
+            if session.expect_one_of(&["Worktrunk detected:", "invalid wipe."]) == 0 {
+                session.send(b"\r");
+            }
+            session.finish(false);
+            assert!(
+                session.text().contains(&format!("wipe.{key}")),
+                "{}",
+                session.text()
+            );
+            assert!(session.text().contains("invalid branch glob"));
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+        }
+    }
+}
+
+#[test]
 fn setup_keeps_inherited_defaults_live_and_unprompted_values_verbatim() {
     for global in [false, true] {
         let dir = init_repo();

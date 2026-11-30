@@ -68,7 +68,13 @@ fn parse_bool(input: &str) -> Result<bool> {
 /// Unknown keys are refused too: they would be written and then ignored.
 pub fn validate_value(key: &str, value: &str) -> Result<()> {
     match key.to_ascii_lowercase().as_str() {
-        "protected" | "ignore" | "remote" => {}
+        "protected" | "ignore" => {
+            // Compile with the runtime filter's parser so accepted writes remain consumable.
+            crate::branches::build_matcher(&[value.to_string()]).context(
+                "invalid branch glob; correct unmatched brackets, braces or escapes before saving",
+            )?;
+        }
+        "remote" => {}
         "forgerepo" => {
             anyhow::ensure!(
                 !value.trim().is_empty() && !value.chars().any(char::is_whitespace),
@@ -642,6 +648,13 @@ impl Config {
         persist: bool,
         existing: Option<&Self>,
     ) -> Result<()> {
+        // Validate every answer before any write, including first-run and preview setup.
+        for (key, patterns) in [("protected", &self.protected), ("ignore", &self.ignore)] {
+            for pattern in patterns {
+                validate_value(key, pattern)
+                    .with_context(|| format!("invalid wipe.{key} pattern {pattern:?}"))?;
+            }
+        }
         let mut lists = Vec::new();
         for (key, answers, previous) in [
             (

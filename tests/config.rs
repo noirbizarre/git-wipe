@@ -59,6 +59,76 @@ impl Sandbox {
 }
 
 #[test]
+fn invalid_glob_edits_fail_before_mutating_either_scope() {
+    let sandbox = Sandbox::new();
+    for global in [false, true] {
+        for key in ["protected", "ignore"] {
+            let mut args = vec!["config", "set", key, "release/*"];
+            if global {
+                args.push("--global");
+            }
+            sandbox.run(true, &args);
+            let source = if global {
+                sandbox.home.path().join("global")
+            } else {
+                sandbox.repo.join(".git/config")
+            };
+            let before = std::fs::read(&source).unwrap();
+            for action in ["set", "add"] {
+                for pattern in ["[", "{main,release", "trailing\\"] {
+                    let mut args = vec!["config", action, key, pattern];
+                    if global {
+                        args.push("--global");
+                    }
+                    sandbox
+                        .command(true)
+                        .args(&args)
+                        .assert()
+                        .failure()
+                        .stderr(predicates::str::contains("invalid branch glob"));
+                    assert_eq!(std::fs::read(&source).unwrap(), before);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn complex_glob_edits_remain_consumable_by_runtime_filters() {
+    let sandbox = Sandbox::new();
+    std::fs::write(sandbox.repo.join("README.md"), "fixture").unwrap();
+    for args in [
+        vec!["add", "README.md"],
+        vec![
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-m",
+            "fixture",
+        ],
+    ] {
+        assert!(
+            GitCommand::new("git")
+                .current_dir(&sandbox.repo)
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+    for key in ["protected", "ignore"] {
+        for (action, pattern) in [("set", "{main,release/**}"), ("add", "feature/[a-z]?*")] {
+            sandbox.run(true, &["config", action, key, pattern]);
+        }
+    }
+    // Status constructs the real branch filter, rather than merely displaying raw values.
+    sandbox.run(true, &["status", "--json"]);
+}
+
+#[test]
 fn setup_reports_invalid_existing_values_without_replacing_local_or_global_config() {
     for global in [false, true] {
         let sandbox = Sandbox::new();
