@@ -8,8 +8,84 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 > `git sync` command configured under `[sync]`; it is now `git-wipe`, providing
 > `git wipe` configured under `[wipe]`. Entries below the rename refer to the
 > old names, and their links resolve through GitHub's repository redirect.
-> There is no automatic configuration migration — see the README for how to
-> move an existing `[sync]` section across.
+> There is no automatic configuration migration. Back up each Git config file
+> containing old settings, then manually move the supported `protected`,
+> `ignore`, `remote`, `worktrunk`, `effort`, `minage` and `jobs` entries from
+> `[sync]` to `[wipe]`, preserving repeated entries and their scope. Review any
+> existing `[wipe]` entries before combining them. In `[branch "<name>"]`
+> sections, rename `sync-protected` to `wipe-protected` and `sync-ignored` to
+> `wipe-ignored`. Review other old keys individually rather than copying them
+> wholesale; the README's Configuration section lists the current settings.
+> Run `git wipe config list` to review the result before cleanup.
+
+## [0.9.0](https://github.com/noirbizarre/git-wipe/compare/0.8.0..0.9.0) - 2026-11-30
+
+### 💫 Features
+
+- **cleanup** Protect worktrees used by live processes ([#132](https://github.com/noirbizarre/git-wipe/issues/132)) - ([7158ef6](https://github.com/noirbizarre/git-wipe/commit/7158ef6c6b0af22ba3d8c990061802b65bfc4fdf))
+- **cleanup** Ignore dependency lock-file churn ([#130](https://github.com/noirbizarre/git-wipe/issues/130)) - ([5c2ee7e](https://github.com/noirbizarre/git-wipe/commit/5c2ee7e40113b66a14687e443972a653f8d66f6d))
+- **cleanup** Make remote deletion preferences explicit ([#128](https://github.com/noirbizarre/git-wipe/issues/128)) - ([840e6a0](https://github.com/noirbizarre/git-wipe/commit/840e6a092b47436058800fefc87e6d5dd524db41))
+- **cli**  🚨 **breaking** Promote setup and colorize help ([#127](https://github.com/noirbizarre/git-wipe/issues/127)) - ([fbaf4ef](https://github.com/noirbizarre/git-wipe/commit/fbaf4efd60512e632e9f6a42e201256365bccfb1))
+- **cli** Colorize command help - ([26a8e11](https://github.com/noirbizarre/git-wipe/commit/26a8e11f4100396bcaa40fc2716bce78cd659507))
+- **cli**  🚨 **breaking** Promote setup to a root command - ([cf5a374](https://github.com/noirbizarre/git-wipe/commit/cf5a374fe74a687c04f3ef1042013c1b384ff231))
+- **config**  🚨 **breaking** Align configuration commands with Git ([#136](https://github.com/noirbizarre/git-wipe/issues/136)) - ([36b7808](https://github.com/noirbizarre/git-wipe/commit/36b7808bb87e6620dc1d4513df44aa36b3fd5de0))
+- **ui** Streamline cleanup prompts ([#126](https://github.com/noirbizarre/git-wipe/issues/126)) - ([41444ca](https://github.com/noirbizarre/git-wipe/commit/41444caf02a6674cd7b0c33bfd019c17213b73cb))
+- **ui** Adopt choisir 0.3 native prompts and styling ([#124](https://github.com/noirbizarre/git-wipe/issues/124)) - ([906eec8](https://github.com/noirbizarre/git-wipe/commit/906eec8d08219aab0c59bd39d1db88a48e49c5f9))
+
+### 🐛 Bug Fixes
+
+- **aur** Locate generated artifacts through Cargo metadata ([#131](https://github.com/noirbizarre/git-wipe/issues/131)) - ([0d69c86](https://github.com/noirbizarre/git-wipe/commit/0d69c8683eb8d1aa037f33cde5dd380309fe7504))
+- **cleaner** Scope target pulls to eligible upstreams - ([230af33](https://github.com/noirbizarre/git-wipe/commit/230af33162e14362d7e55a089610115d0c4b17b9))
+- **cleaner** Delete only analyzed local branch tips - ([0918dd5](https://github.com/noirbizarre/git-wipe/commit/0918dd56d294a78f35de3b03c95d75cabb754983))
+- **cli** Skip unused worktree backend validation - ([dd1e7f6](https://github.com/noirbizarre/git-wipe/commit/dd1e7f66d40c64f50c73a98e537a303dd2073501))
+- **config** Align Worktrunk setup with effective behavior - ([146d0c2](https://github.com/noirbizarre/git-wipe/commit/146d0c29cde818513be28ed9bc881a34c093737d))
+- **config** Allow disabling inherited remote deletion - ([e66c092](https://github.com/noirbizarre/git-wipe/commit/e66c0925c0cee2c5a0b0f5fa115531eaa1afc70c))
+- **config** Canonicalize boolean values before writing - ([db64263](https://github.com/noirbizarre/git-wipe/commit/db64263ae031dc6fa8e5fbe922f00d1cddc37bc9))
+- **config** Validate branch globs before persisting settings - ([119c84e](https://github.com/noirbizarre/git-wipe/commit/119c84e9090139390883697c38d161a2deadf679))
+- **config** Preserve setup inheritance and reject inherited list removals - ([53a4beb](https://github.com/noirbizarre/git-wipe/commit/53a4bebad37a87c3f22e82de0a10aafc25fcaf35))
+- **config** Abort setup when the forge prompt is cancelled - ([ee12c8a](https://github.com/noirbizarre/git-wipe/commit/ee12c8af72cc912f44369560b3d8128a820d087c))
+- **config** Use lowercase Git setting names ([#135](https://github.com/noirbizarre/git-wipe/issues/135)) - ([ced3815](https://github.com/noirbizarre/git-wipe/commit/ced3815c6be1ebbeb59b672b01b580ec3098fdd6))
+- **git** Preserve active-operation branch protections - ([081ebdf](https://github.com/noirbizarre/git-wipe/commit/081ebdfaddce4131836e07d2d9ad52d57129dbd8))
+- **git** Parse worktree inventories as native NUL records - ([65f10dd](https://github.com/noirbizarre/git-wipe/commit/65f10dd7a523f1cddedcb37f84584f76427e1f38))
+- **git** Discover branches independently of display settings - ([6f3edcb](https://github.com/noirbizarre/git-wipe/commit/6f3edcb71192e9ceb554377ad3288ae462e03e42))
+- **process** Recognize escaped lsof working directories - ([c7a9be4](https://github.com/noirbizarre/git-wipe/commit/c7a9be454cf4eb5ce135f582f9419e33df08b8b0))
+- **ui** Restore distinct multiselect status colors ([#138](https://github.com/noirbizarre/git-wipe/issues/138)) - ([d5c2a6d](https://github.com/noirbizarre/git-wipe/commit/d5c2a6d5cc61e8e5bd923b584febed31da37da94))
+- **ui** Replace quoted values with terminal colors ([#137](https://github.com/noirbizarre/git-wipe/issues/137)) - ([bb05feb](https://github.com/noirbizarre/git-wipe/commit/bb05feb51f9627e1310c4304dba0423fc6f4e92f))
+- **worktrees** Retain protection for orphaned branch checkouts - ([985c0d8](https://github.com/noirbizarre/git-wipe/commit/985c0d84599bb92e828f54a5a815dbf96f3a8038))
+- **worktrees** Report unreadable root sizes as unknown - ([b220af0](https://github.com/noirbizarre/git-wipe/commit/b220af094653495842a733633dabb31abce74bf7))
+- **worktrees** Measure symlink checkout freshness without following targets - ([263aaa4](https://github.com/noirbizarre/git-wipe/commit/263aaa49b4abadef01b7daef1b7f7f2eca952741))
+- Harden cleanup safety and configuration consistency ([#140](https://github.com/noirbizarre/git-wipe/issues/140)) - ([d98765a](https://github.com/noirbizarre/git-wipe/commit/d98765abffa29fd37acd3cc7e70f9458d1988a8d))
+
+### 📚 Documentation
+
+- **aur** Remove nonexistent service unit descriptions - ([bd2fbf8](https://github.com/noirbizarre/git-wipe/commit/bd2fbf8aab78c025199a13a34881e5db49d1d632))
+- **branches** Clarify gone-upstream selection authorization - ([423e4e3](https://github.com/noirbizarre/git-wipe/commit/423e4e367ebd73999d6e50eaa1027c38f181ccb8))
+- **changelog** Provide verified configuration migration guidance - ([753bb25](https://github.com/noirbizarre/git-wipe/commit/753bb2559b7f4caa2a7f99f20d63ee1dc1e8c478))
+- **ci** Describe all-target MSRV dependency coverage - ([789c79c](https://github.com/noirbizarre/git-wipe/commit/789c79cc3acdd88acccee38f4a081c91b703ef66))
+- **cleaner** Describe selections and required confirmations - ([fbafde8](https://github.com/noirbizarre/git-wipe/commit/fbafde8cefe2648e6db8753bdf5a27731d0210f6))
+- **cleaner** Distinguish guard visibility from removal eligibility - ([07ae871](https://github.com/noirbizarre/git-wipe/commit/07ae8717eeb028188024332b0df935322d720336))
+- **cli** Clarify verbose stderr logs in JSON mode - ([8180497](https://github.com/noirbizarre/git-wipe/commit/8180497d3afc165aa82204b147ddc5a3cdfeaae7))
+- **development** Distinguish changelog and version previews - ([c4cf28d](https://github.com/noirbizarre/git-wipe/commit/c4cf28d9bbeeb2b641b71520e5b4fe6d0d807792))
+- **json** Scope fatal error reports to parsed invocations - ([c82c9d9](https://github.com/noirbizarre/git-wipe/commit/c82c9d9c92cbdb79ed4dd0fd49fa51828c1214c3))
+- **packaging** Distinguish binary and source checksum metadata - ([8bf3d28](https://github.com/noirbizarre/git-wipe/commit/8bf3d28a58e2b09cac435c5fbd5f5dbd58c0ccaf))
+- **readme** Add reproducible interactive cleanup demo ([#139](https://github.com/noirbizarre/git-wipe/issues/139)) - ([dbabc91](https://github.com/noirbizarre/git-wipe/commit/dbabc9139653a5a29518101bc02c05ff94a3a9f1))
+- **readme** Streamline prose and cleanup overview ([#133](https://github.com/noirbizarre/git-wipe/issues/133)) - ([f26c2b3](https://github.com/noirbizarre/git-wipe/commit/f26c2b349704ad242924f502f1e391dd2b162851))
+- **release** Correct rolling publication trigger comment - ([0fff941](https://github.com/noirbizarre/git-wipe/commit/0fff9410d80a94f97ee973b3962a2652ff544b50))
+- **setup** Describe deduplicated forge provider labels - ([12f5686](https://github.com/noirbizarre/git-wipe/commit/12f56869f2685a2f2cd1d3e76c306d7ddff26c8e))
+
+### 🧪 Tests
+
+- **cli** Isolate terminal color checks from CI detection - ([5449c9f](https://github.com/noirbizarre/git-wipe/commit/5449c9f7d8d363d080274a328ebba9892eb424e8))
+- **config** Bound boolean round-trip scenarios by setting - ([274288e](https://github.com/noirbizarre/git-wipe/commit/274288eb5bc3b2ff3f781a55c4d255eb652b8004))
+- **config** Use portable invalid glob syntax - ([cdcc8c4](https://github.com/noirbizarre/git-wipe/commit/cdcc8c41956227ed9c2b1df24a7e419a89306c18))
+- **forge** Prevent port reuse in network failure fixtures ([#134](https://github.com/noirbizarre/git-wipe/issues/134)) - ([1b95a8b](https://github.com/noirbizarre/git-wipe/commit/1b95a8be859633180518fd98fe9cf720c25425e7))
+- **git** Cover invalid worktree metadata on APFS - ([fd12c0d](https://github.com/noirbizarre/git-wipe/commit/fd12c0de321d5b08f58a85ce3c7f0139d579af15))
+- **process** Restrict Unix path semantics to Unix - ([7b10450](https://github.com/noirbizarre/git-wipe/commit/7b10450b2b8a043df1c4b5dcb32eb091b5710b29))
+- **status** Avoid timing-dependent alias row comparison ([#129](https://github.com/noirbizarre/git-wipe/issues/129)) - ([1e1b0d7](https://github.com/noirbizarre/git-wipe/commit/1e1b0d761e5436ed381744d3fd2779acfcae0fc6))
+
+### 🏗️ Build
+
+- **deps** Bump nix from 0.28.0 to 0.32.0 ([#123](https://github.com/noirbizarre/git-wipe/issues/123)) - ([992a289](https://github.com/noirbizarre/git-wipe/commit/992a289b4e769762d3aff104ad942a13dc422475))
 
 ## [0.8.0](https://github.com/noirbizarre/git-wipe/compare/0.7.0..0.8.0) - 2026-11-28
 
