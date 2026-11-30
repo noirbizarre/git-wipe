@@ -198,9 +198,8 @@ jobs:
 
       - uses: mozilla-actions/sccache-action@v0.0.11
 
-      # `check`, not `test`: dev-dependencies routinely require a newer
-      # toolchain than the crate itself, and the MSRV is a promise about
-      # consuming the library, not about developing it.
+      # Check all targets, including tests and their dev-dependencies, on the
+      # MSRV without paying the cost of linking or running the test suite.
       - name: Check
         run: cargo check --all-targets
 

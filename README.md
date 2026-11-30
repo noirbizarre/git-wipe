@@ -265,7 +265,8 @@ disables ANSI styling in every command.
 
 ### JSON output
 
-`--json` prints a single document describing what was detected and done, with no human-readable logs.
+`--json` prints a single document to stdout describing what was detected and done.
+Human-readable logs are suppressed, except that `--verbose` still prints command logs to stderr.
 Output is formatted and colored on supported terminals, compact and uncolored when piped.
 Use `NO_COLOR` or `--no-color` to disable colors.
 
@@ -309,8 +310,10 @@ For example, a closed request can appear as
 in `local.branches`, with `"feature/abandoned"` in `local.pr_closed`.
 
 Item statuses are `updated`, `deleted`, `removed`, `skipped`, `locked`, `busy`,
-`too_young`, `too_small`, `failed` or `dry_run`. A fatal error still yields a
-document (with `status: "error"`) and a non-zero exit code. Worktree entries
+`too_young`, `too_small`, `failed` or `dry_run`. After arguments are successfully
+parsed, a fatal error still yields a document (with `status: "error"`) and a
+non-zero exit code. Argument-parsing errors use the CLI's text diagnostics instead.
+Worktree entries
 also carry `size_kb` (kibibytes), present only when sizing was requested.
 
 Each entry in `local.worktrees` also carries an optional `stale_lock` field
@@ -715,7 +718,8 @@ setup wizard runs automatically:
 5. If [worktrunk](https://worktrunk.dev) (`wt`) is detected on `$PATH`, asks whether to use it for worktree removal
 6. If a remote points at a known forge (GitHub, GitLab, Gitea or Forgejo, recognised from its URL alone, with no
    network access), asks whether to enable [forge detection](#forge-detection). With remotes on different forges,
-   the question names each remote and its forge. Declining, or having no recognisable forge, keeps the offline
+   the question lists each detected forge provider once, without remote names. Declining, or having no recognisable
+   forge, keeps the offline
    behaviour; `git wipe setup` reruns the wizard at any time
 
 When re-run on an already configured repository, every step is pre-filled from
@@ -729,10 +733,14 @@ configuration. Settings the wizard does not ask about (`effort`, `minage`,
 Cleanup runs in four steps:
 
 1. **Fetch and prune.** Refresh configured remotes and remove stale remote-tracking refs.
-   Uses all remotes when `wipe.remote` is unset. Skip with `--no-fetch`.
+   Uses all remotes when `wipe.remote` is unset. Skip this phase with `--no-fetch`;
+   phase 2 still fetches eligible upstreams.
 
 2. **Update merge targets.** Fast-forward protected branches to their upstreams, including those in other worktrees.
-   Branches without upstreams are skipped; divergence produces a warning, never a reset. Skip with `--no-pull`.
+   Each update fetches only its resolved upstream branch. Ignored upstreams (including upstreams of
+   locally ignore-flagged branches) and branches without upstreams are skipped;
+   divergence produces a warning, never a reset. Skip this phase with `--no-pull`.
+   Use both `--no-fetch --no-pull` to skip both update phases.
 
 3. **Clean local branches and worktrees.** Find cleanup candidates and let you choose what to remove.
    Worktrees are removed before their branches. Skip local cleanup with `--remote-only`,
@@ -810,7 +818,8 @@ mise run format         # Format code
 mise run format:check   # Check formatting without rewriting files
 mise run check          # Run all non-modifying checks
 mise run cover          # Generate lcov coverage report
-mise run changelog      # Preview the next version and changelog
+mise run changelog      # Preview the changelog for unreleased commits
+mise run release        # Preview the next release version
 mise run ship:validate  # Validate the gh-ship release setup (needs gh + the gh-ship extension)
 mise run man            # Collect the generated man pages and completions
 mise run setup          # Install the binary, man pages and zsh completions locally

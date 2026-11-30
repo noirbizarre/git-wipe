@@ -25,9 +25,10 @@ The templates are not valid as they stand: the workflows substitute
 | `@SHA256_X86_64@`, `@SHA256_AARCH64@` | `git-wipe_<version>_linux-<amd64\|arm64>.tar.gz` |
 | `@SHA256_DARWIN_*@`, `@SHA256_LINUX_*@` | `git-wipe_<version>_<platform>.tar.gz` (macOS, Linux musl) |
 
-Checksums are always computed from the downloaded asset itself, never read from
-the `.sha256` files published beside it: a mismatch between the two must not be
-able to reach users.
+Checksums are always computed from the downloaded asset itself, rather than read
+from the published checksum metadata: `SHA256SUMS` for binary assets and
+`git-wipe-<version>.tar.gz.sha256` for the project source tarball. This keeps a
+disagreement between an asset and its checksum metadata out of the packages.
 
 `git-wipe-git` carries no placeholder — `makepkg` derives its `pkgver`
 from the checkout, and its source is a git URL, so there is nothing to pin.

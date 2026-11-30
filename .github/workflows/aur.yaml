@@ -80,9 +80,9 @@ jobs:
           version="${TAG}"
           sed -i "s/@VERSION@/${version}/" build/PKGBUILD
 
-          # Checksums are computed from the published assets themselves rather
-          # than from the `.sha256` files shipped next to them, so a mismatch
-          # between the two cannot slip into the AUR.
+          # Compute checksums from the assets, not binary SHA256SUMS or the
+          # source tarball's .tar.gz.sha256, so a disagreement with published
+          # checksum metadata cannot slip into the AUR.
           download() {
             # stdout is the checksum and nothing else: this runs in a `$(...)`.
             gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "$1" --dir build >&2

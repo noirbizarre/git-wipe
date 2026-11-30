@@ -15,8 +15,8 @@ use crate::git::{Git, Worktree};
 
 /// Find worktrees whose branch no longer exists locally.
 ///
-/// Worktrees holding an ignored branch are skipped: git-wipe must not touch
-/// them even if their branch ref has disappeared.
+/// Worktrees holding an ignored or protected branch are skipped: the recorded
+/// branch name retains its protection even if its ref has disappeared.
 pub fn find_orphan_worktrees(git: &Git, filter: &Filter) -> Result<Vec<Worktree>> {
     let worktrees = git.worktree_list()?;
     let local_branches = git.local_branches()?;
@@ -29,7 +29,7 @@ pub fn find_orphan_worktrees(git: &Git, filter: &Filter) -> Result<Vec<Worktree>
                 return false;
             }
             match &wt.branch {
-                Some(branch) => !filter.is_ignored(branch) && !local_branches.contains(branch),
+                Some(branch) => !filter.is_excluded(branch) && !local_branches.contains(branch),
                 // Detached HEAD worktrees are not considered orphans
                 None => false,
             }
@@ -105,7 +105,8 @@ fn last_real_change(git: &Git, path: &Path) -> Option<SystemTime> {
     let files = git.worktree_files(path).ok()?;
     let newest_file = files
         .iter()
-        .filter_map(|f| fs::metadata(path.join(f)).ok()?.modified().ok())
+        // Checkout freshness belongs to the link, not an unrelated external target.
+        .filter_map(|f| fs::symlink_metadata(path.join(f)).ok()?.modified().ok())
         .max();
 
     let head_date = git
@@ -156,25 +157,26 @@ pub fn worktree_size(wt: &Worktree) -> Option<u64> {
     if !wt.path.is_dir() {
         return None;
     }
-    Some(dir_size(&wt.path))
+    dir_size(&wt.path)
 }
 
-/// Recursively sum file sizes under `path`. Unreadable entries contribute
-/// zero rather than aborting the walk.
-fn dir_size(path: &Path) -> u64 {
-    let Ok(entries) = fs::read_dir(path) else {
-        return 0;
-    };
-    entries
-        .filter_map(Result::ok)
-        .map(|entry| match entry.metadata() {
-            // `DirEntry::metadata` does not follow symlinks, unlike
-            // `fs::metadata`, so a symlink is measured as itself.
-            Ok(meta) if meta.is_dir() => dir_size(&entry.path()),
-            Ok(meta) => meta.len(),
-            Err(_) => 0,
-        })
-        .sum()
+/// Recursively sum file sizes under `path`. Failure to enumerate this root is
+/// unknown; unreadable descendants contribute zero to a best-effort total.
+fn dir_size(path: &Path) -> Option<u64> {
+    let entries = fs::read_dir(path).ok()?;
+    Some(
+        entries
+            .filter_map(Result::ok)
+            .map(|entry| match entry.metadata() {
+                // `DirEntry::metadata` does not follow symlinks, unlike
+                // `fs::metadata`, so a symlink is measured as itself.
+                // Only the top-level failure makes the whole estimate unknown.
+                Ok(meta) if meta.is_dir() => dir_size(&entry.path()).unwrap_or(0),
+                Ok(meta) => meta.len(),
+                Err(_) => 0,
+            })
+            .sum(),
+    )
 }
 
 #[cfg(test)]
@@ -182,6 +184,76 @@ mod tests {
     use super::*;
     use crate::config::Config;
     use std::process::Command;
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_roots_have_unknown_size_but_unreadable_descendants_keep_partial_totals()
+    -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (_dir, git, _wt_path) = crate::test_helpers::init_repo_with_worktree()?;
+        let wt = worktree(&git)?;
+        let hidden = wt.path.join("unreadable");
+        fs::create_dir(&hidden)?;
+        fs::write(hidden.join("payload"), vec![0; 4096])?;
+        let full = worktree_size(&wt).expect("readable root");
+        let permissions = fs::metadata(&hidden)?.permissions();
+        fs::set_permissions(&hidden, fs::Permissions::from_mode(0o000))?;
+        let denied = fs::read_dir(&hidden).is_err();
+        let partial = worktree_size(&wt);
+        // Restore before assertions or skipping so fixture cleanup always works.
+        fs::set_permissions(&hidden, permissions)?;
+        if !denied {
+            eprintln!(
+                "skipping permission assertions: this user can enumerate mode-000 directories"
+            );
+            return Ok(());
+        }
+        assert_eq!(partial, Some(full - 4096));
+
+        let permissions = fs::metadata(&wt.path)?.permissions();
+        fs::set_permissions(&wt.path, fs::Permissions::from_mode(0o000))?;
+        let denied = fs::read_dir(&wt.path).is_err();
+        let size = worktree_size(&wt);
+        fs::set_permissions(&wt.path, permissions)?;
+        assert!(denied, "fixture root must actually be unreadable");
+        assert_eq!(size, None);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fresh_symlink_only_worktrees_stay_young_regardless_of_their_targets() -> Result<()> {
+        for dangling in [false, true] {
+            let (_dir, git, wt_path) = crate::test_helpers::init_repo_with_worktree()?;
+            let wt = worktree(&git)?;
+            let wt_dir = Path::new(&wt_path);
+            backdate_head(wt_dir, 2 * 24 * 3600)?;
+            // No ordinary checkout file may mask a lost symlink mtime.
+            fs::remove_file(wt_dir.join("README.md"))?;
+            let external = tempfile::tempdir()?;
+            let target = external.path().join("target");
+            if !dangling {
+                fs::write(&target, "old external content")?;
+                backdate_file(&target, 2 * 24 * 3600)?;
+            }
+            std::os::unix::fs::symlink(&target, wt_dir.join("link"))?;
+
+            assert!(
+                is_too_young(&git, &wt, "1d".parse()?),
+                "dangling={dangling}"
+            );
+            let before = last_real_change(&git, wt_dir).expect("checkout age");
+            // A future target mtime makes accidental target-following deterministic.
+            fs::write(&target, "changed external content")?;
+            fs::File::options()
+                .write(true)
+                .open(&target)?
+                .set_modified(SystemTime::now() + Duration::from_secs(3600))?;
+            assert_eq!(last_real_change(&git, wt_dir), Some(before));
+        }
+        Ok(())
+    }
 
     #[test]
     fn recently_changed_quoted_files_keep_an_old_commit_worktree_young() -> Result<()> {

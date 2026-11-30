@@ -59,6 +59,106 @@ impl Sandbox {
 }
 
 #[test]
+fn invalid_glob_edits_fail_before_mutating_either_scope() {
+    let sandbox = Sandbox::new();
+    for global in [false, true] {
+        for key in ["protected", "ignore"] {
+            let mut args = vec!["config", "set", key, "release/*"];
+            if global {
+                args.push("--global");
+            }
+            sandbox.run(true, &args);
+            let source = if global {
+                sandbox.home.path().join("global")
+            } else {
+                sandbox.repo.join(".git/config")
+            };
+            let before = std::fs::read(&source).unwrap();
+            for action in ["set", "add"] {
+                // A trailing backslash is a valid separator on Windows; these
+                // syntax errors must be rejected by globset on every platform.
+                for pattern in ["[", "{main,release", "[z-a]"] {
+                    let mut args = vec!["config", action, key, pattern];
+                    if global {
+                        args.push("--global");
+                    }
+                    sandbox
+                        .command(true)
+                        .args(&args)
+                        .assert()
+                        .failure()
+                        .stderr(predicates::str::contains("invalid branch glob"));
+                    assert_eq!(std::fs::read(&source).unwrap(), before);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn complex_glob_edits_remain_consumable_by_runtime_filters() {
+    let sandbox = Sandbox::new();
+    std::fs::write(sandbox.repo.join("README.md"), "fixture").unwrap();
+    for args in [
+        vec!["add", "README.md"],
+        vec![
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-m",
+            "fixture",
+        ],
+    ] {
+        assert!(
+            GitCommand::new("git")
+                .current_dir(&sandbox.repo)
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    }
+    for key in ["protected", "ignore"] {
+        for (action, pattern) in [("set", "{main,release/**}"), ("add", "feature/[a-z]?*")] {
+            sandbox.run(true, &["config", action, key, pattern]);
+        }
+    }
+    // Status constructs the real branch filter, rather than merely displaying raw values.
+    sandbox.run(true, &["status", "--json"]);
+}
+
+#[test]
+fn setup_reports_invalid_existing_values_without_replacing_local_or_global_config() {
+    for global in [false, true] {
+        let sandbox = Sandbox::new();
+        let source = if global {
+            sandbox.home.path().join("global")
+        } else {
+            sandbox.repo.join(".git/config")
+        };
+        let mut content = std::fs::read_to_string(&source).unwrap_or_default();
+        content.push_str("\n[wipe]\nprotected = release/*\njobs = invalid\nignorelocks = off\n");
+        std::fs::write(&source, &content).unwrap();
+        let before = std::fs::read(sandbox.repo.join(".git/config")).unwrap();
+        sandbox
+            .command(true)
+            .args(["setup", "--no-color"])
+            .assert()
+            .failure()
+            .stderr(predicates::str::contains("wipe.jobs"))
+            .stderr(predicates::str::contains("git wipe config set"));
+        assert_eq!(std::fs::read_to_string(&source).unwrap(), content);
+        assert_eq!(
+            std::fs::read(sandbox.repo.join(".git/config")).unwrap(),
+            before
+        );
+    }
+}
+
+#[test]
 fn all_global_actions_work_outside_a_repository_and_preserve_local_overrides() {
     let sandbox = Sandbox::new();
     sandbox.run(false, &["config", "set", "--global", "effort", "3"]);
@@ -298,21 +398,94 @@ fn branch_flags_preserve_subsection_names_and_resolve_scope_overrides() {
 }
 
 #[test]
-fn padded_branch_booleans_are_rejected_without_breaking_later_reads() {
+fn remote_deletion_booleans_are_canonicalized_and_reload_across_scopes() {
+    assert_boolean_round_trips("noremote", "no_remote");
+}
+
+#[test]
+fn lock_booleans_are_canonicalized_and_reload_across_scopes() {
+    assert_boolean_round_trips("ignorelocks", "ignore_locks");
+}
+
+#[test]
+fn busy_check_booleans_are_canonicalized_and_reload_across_scopes() {
+    assert_boolean_round_trips("checkbusy", "check_busy");
+}
+
+#[test]
+fn worktrunk_booleans_are_canonicalized_and_reload_across_scopes() {
+    assert_boolean_round_trips("worktrunk", "worktrunk");
+}
+
+#[test]
+fn forge_booleans_are_canonicalized_and_reload_across_scopes() {
+    assert_boolean_round_trips("forge", "forge");
+}
+
+#[test]
+fn branch_protection_booleans_are_canonicalized_and_reload_across_scopes() {
+    assert_boolean_round_trips("branch.main.wipe-protected", "branch_protected");
+}
+
+#[test]
+fn branch_ignore_booleans_are_canonicalized_and_reload_across_scopes() {
+    assert_boolean_round_trips("branch.main.wipe-ignored", "branch_ignored");
+}
+
+// Separate settings get separate nextest budgets: the full subprocess matrix
+// in one test exceeded Windows CI's timeout even when every assertion passed.
+fn assert_boolean_round_trips(key: &str, field: &str) {
     let sandbox = Sandbox::new();
-    let key = "branch.main.wipe-protected";
-    sandbox.run(true, &["config", "set", key, "true"]);
-    for action in ["set", "add"] {
-        for value in [" true ", "false ", "\tyes", " on\n"] {
-            sandbox
-                .command(true)
-                .args(["config", action, key, value])
-                .assert()
-                .failure()
-                .stderr(predicates::str::contains("without surrounding whitespace"));
-            assert_eq!(sandbox.run(true, &["config", "get", key]), b"true\n");
-            let report = sandbox.json(true, &["config", "list"]);
-            assert_eq!(report["branch_protected"], serde_json::json!(["main"]));
+    for global in [false, true] {
+        for action in ["set", "add"] {
+            for (value, expected) in [
+                (" true ", true),
+                ("false ", false),
+                ("\tyes", true),
+                (" on\n", true),
+                (" OFF\t", false),
+                (" No ", false),
+                (" 1 ", true),
+                ("\n0\t", false),
+            ] {
+                // Each iteration tests the selected scope without an earlier local override.
+                sandbox.run(true, &["config", "unset", key]);
+                let mut args = vec!["config", action, key, value];
+                if global {
+                    args.push("--global");
+                }
+                sandbox.run(true, &args);
+                let mut get = vec!["config", "get", key];
+                let mut list = vec!["config", "list"];
+                if global {
+                    get.push("--global");
+                    list.push("--global");
+                }
+                assert_eq!(
+                    sandbox.run(true, &get),
+                    if expected {
+                        b"true\n".as_slice()
+                    } else {
+                        b"false\n".as_slice()
+                    }
+                );
+                let report = sandbox.json(true, &list);
+                let expected = if key.starts_with("branch.") {
+                    if expected {
+                        serde_json::json!(["main"])
+                    } else {
+                        serde_json::json!([])
+                    }
+                } else if key == "forge" {
+                    serde_json::json!(if expected { "true" } else { "false" })
+                } else {
+                    serde_json::json!(expected)
+                };
+                assert_eq!(
+                    report[field], expected,
+                    "{key}={value:?} ({action}, global={global})"
+                );
+            }
         }
     }
 }

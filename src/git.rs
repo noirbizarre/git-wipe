@@ -7,10 +7,53 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result};
+
+/// Refusal is distinct from a failed Git subprocess and carries recovery guidance.
+#[derive(Debug, thiserror::Error, miette::Diagnostic)]
+#[error(
+    "cannot delete local branch {branch}: {reason}; rerun git wipe to analyze and select it again"
+)]
+#[diagnostic(code(git_wipe::git::unsafe_branch_deletion))]
+pub struct UnsafeBranchDeletion {
+    branch: String,
+    reason: &'static str,
+}
+
+/// An incomplete checkout inventory cannot authorize any destructive operation.
+#[derive(Debug, thiserror::Error, miette::Diagnostic)]
+#[error(
+    "malformed worktree inventory: {reason}; inspect `git worktree list --porcelain -z` and repair the worktree registrations before retrying"
+)]
+#[diagnostic(code(git_wipe::git::malformed_worktree_inventory))]
+pub struct MalformedWorktreeInventory {
+    reason: &'static str,
+}
+
+/// Unreadable administrative state must never look like an idle worktree.
+#[derive(Debug, thiserror::Error, miette::Diagnostic)]
+#[error(
+    "cannot inspect worktree state at {path:?}: {source}; repair the worktree registration or its permissions before retrying"
+)]
+#[diagnostic(code(git_wipe::git::unreadable_worktree_state))]
+pub struct UnreadableWorktreeState {
+    path: PathBuf,
+    source: std::io::Error,
+}
+
+/// String-based selection and backend arguments cannot safely represent this path.
+#[derive(Debug, thiserror::Error, miette::Diagnostic)]
+#[error(
+    "worktree path is not valid UTF-8: {path:?}; move it to a UTF-8 path with `git worktree move` (or repair its registration) before retrying"
+)]
+#[diagnostic(code(git_wipe::git::unsupported_worktree_path))]
+pub struct UnsupportedWorktreePath {
+    path: PathBuf,
+}
 
 /// Physical changes still require force even when cleanup may discard them.
 #[derive(Debug, Default, Clone, Copy)]
@@ -304,11 +347,11 @@ fn is_unset_noop(err: &anyhow::Error) -> bool {
 
 /// Render a path as a git command-line argument.
 ///
-/// git arguments must be UTF-8; a path that is not is a hard error rather than
-/// something to silently mangle with `to_string_lossy`.
+/// Our command and selection interfaces require UTF-8; reject unsupported paths
+/// rather than silently mangling them with `to_string_lossy`.
 pub fn path_arg(path: &Path) -> Result<&str> {
     path.to_str()
-        .with_context(|| format!("path is not valid UTF-8: {}", path.display()))
+        .ok_or_else(|| UnsupportedWorktreePath { path: path.into() }.into())
 }
 
 /// Check if the worktrunk CLI (`wt`) is available on `$PATH`.
@@ -397,6 +440,21 @@ impl Git {
 
     fn run(&self, args: &[&str]) -> Result<String> {
         run_git(args, self.verbose, self.workdir.as_deref())
+    }
+
+    /// Path output has one protocol newline, not trimmable filename whitespace.
+    fn run_path(&self, args: &[&str]) -> Result<PathBuf> {
+        let out = self.spawn(args)?;
+        if !out.status.success() {
+            return Err(command_error("git", args, &out).into());
+        }
+        let bytes = out
+            .stdout
+            .strip_suffix(b"\n")
+            .context("Missing Git path terminator")?;
+        let path = native_path(bytes)?;
+        path_arg(&path)?;
+        Ok(path)
     }
 
     fn run_wt(&self, args: &[&str]) -> Result<String> {
@@ -643,8 +701,17 @@ impl Git {
     /// Run `git pull --ff-only` in the current working directory.
     ///
     /// Used for target branches checked out in the current worktree.
-    pub fn pull_ff_only(&self) -> Result<()> {
-        self.run(&["pull", "--ff-only"])?;
+    pub fn pull_ff_only(&self, remote: &str, upstream: &str) -> Result<()> {
+        // An explicit source prevents pull from fetching ignored sibling refs.
+        let source = format!("refs/heads/{upstream}");
+        self.run(&[
+            "pull",
+            "--ff-only",
+            "--no-tags",
+            "--recurse-submodules=no",
+            remote,
+            &source,
+        ])?;
         Ok(())
     }
 
@@ -652,8 +719,8 @@ impl Git {
     ///
     /// Used for target branches checked out in a different worktree
     /// (the one we are running from is handled by [`Self::pull_ff_only`]).
-    pub fn pull_ff_only_in(&self, dir: &Path) -> Result<()> {
-        self.in_dir(dir).pull_ff_only()
+    pub fn pull_ff_only_in(&self, dir: &Path, remote: &str, upstream: &str) -> Result<()> {
+        self.in_dir(dir).pull_ff_only(remote, upstream)
     }
 
     /// Fast-forward a local branch ref to match its remote-tracking branch.
@@ -666,22 +733,41 @@ impl Git {
         remote_branch: &str,
         local_branch: &str,
     ) -> Result<()> {
-        let refspec = format!("{remote_branch}:{local_branch}");
-        self.run(&["fetch", remote, &refspec])?;
+        // Fully qualified destinations avoid ambiguous refs and retain non-forcing FF checks.
+        let refspec = format!("refs/heads/{remote_branch}:refs/heads/{local_branch}");
+        self.run(&[
+            "fetch",
+            "--no-tags",
+            "--recurse-submodules=no",
+            remote,
+            &refspec,
+        ])?;
         Ok(())
     }
 
     // ── Branch queries ───────────────────────────────────────────────
 
     /// Return local branches that have been merged into `target`.
+    #[cfg(test)]
     pub fn merged_branches(&self, target: &str) -> Result<Vec<String>> {
-        let out = self.run(&["branch", "--merged", target])?;
+        let out = self.run(&[
+            "branch",
+            "--no-color",
+            "--merged",
+            target,
+            "--format=%(if)%(symref)%(then)%(else)%(HEAD) %(refname:short)%(end)",
+        ])?;
         Ok(parse_branch_list(&out))
     }
 
     /// Return all local branch names.
     pub fn local_branches(&self) -> Result<Vec<String>> {
-        let out = self.run(&["branch", "--format=%(refname:short)"])?;
+        // Display colors and symbolic aliases must never become candidate branch names.
+        let out = self.run(&[
+            "branch",
+            "--no-color",
+            "--format=%(if)%(symref)%(then)%(else)%(refname:short)%(end)",
+        ])?;
         Ok(out
             .lines()
             .filter(|l| !l.is_empty())
@@ -731,7 +817,14 @@ impl Git {
 
     /// Return remote-tracking branches merged into `target` for the given remote.
     pub fn merged_remote_branches(&self, target: &str, remote: &str) -> Result<Vec<String>> {
-        let out = self.run(&["branch", "-r", "--merged", target])?;
+        let out = self.run(&[
+            "branch",
+            "--no-color",
+            "-r",
+            "--merged",
+            target,
+            "--format=%(if)%(symref)%(then)%(else)%(refname:short)%(end)",
+        ])?;
         Ok(parse_remote_branch_list(&out, remote))
     }
 
@@ -741,7 +834,13 @@ impl Git {
     /// The `origin/HEAD -> origin/main` symref line is skipped, so the result
     /// only contains branches that can meaningfully be compared or deleted.
     pub fn remote_branches(&self, remote: &str) -> Result<Vec<String>> {
-        let out = self.run(&["branch", "-r", "--format=%(refname:short)"])?;
+        // Explicit symref filtering also excludes aliases with names other than HEAD.
+        let out = self.run(&[
+            "branch",
+            "--no-color",
+            "-r",
+            "--format=%(if)%(symref)%(then)%(else)%(refname:short)%(end)",
+        ])?;
         Ok(parse_remote_branch_list(&out, remote))
     }
 
@@ -911,7 +1010,7 @@ impl Git {
         let args = ["merge-tree", "--write-tree", target, branch];
         // merge-tree writes objects even when used as an inspection. Keep
         // those writes temporary, with the real store available read-only.
-        let objects = self.run(&[
+        let objects = self.run_path(&[
             "rev-parse",
             "--path-format=absolute",
             "--git-path",
@@ -920,7 +1019,7 @@ impl Git {
         let temporary = tempfile::tempdir().context("Cannot isolate simulated merge objects")?;
         // Git's alternate list uses C-style quoting, so separators and quotes
         // inside a repository path must not split it into multiple stores.
-        let mut alternates = std::ffi::OsString::from(serde_json::to_string(&objects)?);
+        let mut alternates = std::ffi::OsString::from(serde_json::to_string(path_arg(&objects)?)?);
         if let Some(existing) = std::env::var_os("GIT_ALTERNATE_OBJECT_DIRECTORIES") {
             alternates.push(if cfg!(windows) { ";" } else { ":" });
             alternates.push(existing);
@@ -1015,22 +1114,264 @@ impl Git {
 
     // ── Branch mutations ─────────────────────────────────────────────
 
-    /// Delete a local branch (force).
-    ///
-    /// Uses `-D` instead of `-d` because the caller has already verified the
-    /// branch is merged into a protected target. The soft `-d` flag only
-    /// checks against HEAD which fails when running from a linked worktree
-    /// whose HEAD differs from the merge target.
-    pub fn branch_delete(&self, branch: &str) -> Result<()> {
-        self.run(&["branch", "-D", branch])?;
+    /// Compare immutable commits without relying on mutable branch display output.
+    pub fn is_ancestor(&self, tip: &str, target: &str) -> Result<bool> {
+        self.run_exit_code(&["merge-base", "--is-ancestor", tip, target])
+    }
+
+    /// Refuse symbolic, missing or changed refs before touching their worktrees.
+    pub fn check_branch_tip(&self, branch: &str, expected: &str) -> Result<()> {
+        let reference = format!("refs/heads/{branch}");
+        if self.run_exit_code(&["symbolic-ref", "--quiet", &reference])? {
+            return Err(UnsafeBranchDeletion {
+                branch: branch.into(),
+                reason: "the branch is a symbolic ref",
+            }
+            .into());
+        }
+        let actual = self.run(&["rev-parse", "--verify", &reference])?;
+        if actual != expected {
+            return Err(UnsafeBranchDeletion {
+                branch: branch.into(),
+                reason: "its tip changed since analysis",
+            }
+            .into());
+        }
         Ok(())
     }
 
-    /// Return true if a local branch ref exists.
+    /// Delete only the authorized tip, then perform Git branch's config cleanup.
     ///
-    /// Used to verify whether `wt remove` actually deleted the associated
-    /// branch; `wt`'s own merge check is narrower than git-wipe's, so it may
-    /// leave behind a branch git-wipe considers merged.
+    /// CAS protects the ref update, not independent concurrent checkout or ref
+    /// recreation. The fresh inventory includes missing registered worktrees.
+    pub fn branch_delete(&self, branch: &str, expected: &str) -> Result<()> {
+        self.check_branch_tip(branch, expected)?;
+        self.delete_branch_ref(branch, expected)?;
+        let section = format!("branch.{branch}");
+        // Match the literal subsection, including dots in branch names, and never edit includes.
+        let keys = self.run(&[
+            "config",
+            "--local",
+            "--no-includes",
+            "--name-only",
+            "--list",
+        ])?;
+        if keys.lines().any(|key| {
+            key.rsplit_once('.')
+                .is_some_and(|(name, _)| name == section)
+        }) {
+            self.run(&["config", "--local", "--remove-section", &section])?;
+        }
+        Ok(())
+    }
+
+    /// Keep Git's ref lock while checking ref kind and the current checkout inventory.
+    fn delete_branch_ref(&self, branch: &str, expected: &str) -> Result<()> {
+        let reference = format!("refs/heads/{branch}");
+        // The line protocol must never accept caller-supplied commands as ref names or OIDs.
+        self.run(&["check-ref-format", &reference])?;
+        anyhow::ensure!(
+            matches!(expected.len(), 40 | 64) && expected.bytes().all(|b| b.is_ascii_hexdigit()),
+            "invalid analyzed object ID; rerun git wipe"
+        );
+        let args = ["update-ref", "--no-deref", "--stdin"];
+        if self.verbose {
+            eprintln!("  $ git {}", args.join(" "));
+        }
+        let mut command = Command::new("git");
+        command
+            .args(args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        if let Some(dir) = &self.workdir {
+            command.current_dir(dir);
+        }
+        let mut child = command
+            .spawn()
+            .context("failed to start conditional branch deletion")?;
+        let mut stderr = child
+            .stderr
+            .take()
+            .context("missing ref transaction diagnostics")?;
+        // Reference-transaction hooks can fill stderr before Git acknowledges prepare.
+        let diagnostics = std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            stderr.read_to_end(&mut bytes).map(|_| bytes)
+        });
+        let mut input = child
+            .stdin
+            .take()
+            .context("missing ref transaction input")?;
+        let mut output = BufReader::new(
+            child
+                .stdout
+                .take()
+                .context("missing ref transaction output")?,
+        );
+        let result = (|| -> Result<()> {
+            writeln!(input, "start\ndelete {reference} {expected}\nprepare")?;
+            input.flush()?;
+            for expected_reply in ["start: ok\n", "prepare: ok\n"] {
+                let mut reply = String::new();
+                output.read_line(&mut reply)?;
+                anyhow::ensure!(
+                    reply == expected_reply,
+                    "conditional deletion of {branch} could not prepare; rerun git wipe"
+                );
+            }
+            // --no-deref alone can delete a symbolic ref with a matching resolved OID.
+            // Once prepared, Git holds the ref lock, so this type check cannot race a Git writer.
+            self.check_branch_tip(branch, expected)?;
+            if self.branch_reserved_by_worktree(branch)? {
+                return Err(UnsafeBranchDeletion {
+                    branch: branch.into(),
+                    reason: "it is checked out or reserved by an active operation in a registered worktree",
+                }
+                .into());
+            }
+            // Git removes the reflog in the same operation as the conditional ref deletion.
+            writeln!(input, "commit")?;
+            input.flush()?;
+            Ok(())
+        })();
+        // EOF without commit aborts and releases locks even when a safety probe failed.
+        drop(input);
+        let mut completed = child
+            .wait_with_output()
+            .context("failed to wait for conditional branch deletion")?;
+        completed.stderr = diagnostics
+            .join()
+            .map_err(|_| anyhow::anyhow!("failed to collect ref transaction diagnostics"))??;
+        if !completed.status.success() {
+            return Err(command_error("git", &args, &completed).into());
+        }
+        result
+    }
+
+    /// Mirror Git's branch.c::prepare_checked_out_branches operation reservations.
+    fn branch_reserved_by_worktree(&self, branch: &str) -> Result<bool> {
+        let checked_out = self
+            .worktree_list()?
+            .iter()
+            .any(|wt| wt.branch.as_deref() == Some(branch));
+        let common = self.run_path(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
+        let mut directories = vec![common.clone()];
+        // Enumerate administrative registrations: porcelain can omit entries with missing HEAD,
+        // and resolving through worktree paths loses offline or moved worktrees.
+        let registrations = common.join("worktrees");
+        match std::fs::read_dir(&registrations) {
+            Ok(entries) => {
+                for entry in entries {
+                    let entry = entry.map_err(|source| UnreadableWorktreeState {
+                        path: registrations.clone(),
+                        source,
+                    })?;
+                    directories.push(entry.path());
+                }
+            }
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => {}
+            Err(source) => {
+                return Err(UnreadableWorktreeState {
+                    path: registrations,
+                    source,
+                }
+                .into());
+            }
+        }
+        let reference = format!("refs/heads/{branch}");
+        let mut reserved = checked_out;
+        for directory in directories {
+            let read = |path: &Path| -> Result<String> {
+                std::fs::read_to_string(path).map_err(|source| {
+                    UnreadableWorktreeState {
+                        path: path.to_path_buf(),
+                        source,
+                    }
+                    .into()
+                })
+            };
+            let exists = |path: &Path| -> Result<bool> {
+                // Only a genuinely absent optional state file is harmless; permissions and
+                // dangling symlinks cannot authorize deletion.
+                match std::fs::symlink_metadata(path) {
+                    Ok(_) => Ok(true),
+                    Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(false),
+                    Err(source) => Err(UnreadableWorktreeState {
+                        path: path.to_path_buf(),
+                        source,
+                    }
+                    .into()),
+                }
+            };
+            if directory != common {
+                // Broken registrations must not disappear merely because Git cannot list them.
+                read(&directory.join("gitdir"))?;
+                read(&directory.join("commondir"))?;
+            }
+            let head = read(&directory.join("HEAD"))?;
+            let head = head.trim_end_matches('\n');
+            if let Some(target) = head.strip_prefix("ref: ") {
+                reserved |= target == reference;
+            } else if !matches!(head.len(), 40 | 64) || !head.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                return Err(MalformedWorktreeInventory {
+                    reason: "a registered worktree has an invalid HEAD",
+                }
+                .into());
+            }
+            // wt-status.c::get_branch strips refs/heads/; bisect stores a short name,
+            // rebase stores a full ref (or 'detached HEAD', which reserves no branch).
+            let matches_branch = |name: &str| -> Result<bool> {
+                let name = name.trim_end_matches('\n');
+                if name.is_empty() {
+                    return Err(MalformedWorktreeInventory {
+                        reason: "an active operation has an empty branch reservation",
+                    }
+                    .into());
+                }
+                Ok(name.strip_prefix("refs/heads/").unwrap_or(name) == branch)
+            };
+            for backend in ["rebase-apply", "rebase-merge"] {
+                let state = directory.join(backend);
+                // rebase-apply/applying identifies git-am, which has no rebase head-name.
+                if exists(&state)?
+                    && (backend != "rebase-apply" || !exists(&state.join("applying"))?)
+                {
+                    reserved |= matches_branch(&read(&state.join("head-name"))?)?;
+                }
+            }
+            if exists(&directory.join("BISECT_LOG"))? {
+                reserved |= matches_branch(&read(&directory.join("BISECT_START"))?)?;
+            }
+            // sequencer.c::sequencer_get_update_refs_state reads triples: full ref,
+            // before OID, after OID, in this per-worktree rebase-merge path.
+            let updates = directory.join("rebase-merge/update-refs");
+            if exists(&updates)? {
+                let contents = read(&updates)?;
+                let lines: Vec<_> = contents.lines().collect();
+                let (records, remainder) = lines.as_chunks::<3>();
+                if !remainder.is_empty()
+                    || records.iter().any(|record| {
+                        record[1..].iter().any(|oid| {
+                            !matches!(oid.len(), 40 | 64)
+                                || !oid.bytes().all(|b| b.is_ascii_hexdigit())
+                        })
+                    })
+                {
+                    return Err(MalformedWorktreeInventory {
+                        reason: "a registered worktree has invalid rebase update-refs state",
+                    }
+                    .into());
+                }
+                reserved |= records.iter().any(|record| record[0] == reference);
+            }
+        }
+        Ok(reserved)
+    }
+
+    /// Return true if a local branch ref exists.
+    #[cfg(test)]
     pub fn branch_exists(&self, branch: &str) -> Result<bool> {
         self.run_exit_code(&[
             "show-ref",
@@ -1048,10 +1389,19 @@ impl Git {
 
     // ── Worktree operations ──────────────────────────────────────────
 
-    /// Return the parsed entries of `git worktree list --porcelain`.
+    /// Return an exact inventory, rejecting encodings unsupported by downstream interfaces.
     pub fn worktree_list(&self) -> Result<Vec<Worktree>> {
-        let out = self.run(&["worktree", "list", "--porcelain"])?;
-        Ok(parse_worktree_list(&out))
+        let args = ["worktree", "list", "--porcelain", "-z"];
+        let out = self.spawn(&args)?;
+        if !out.status.success() {
+            return Err(command_error("git", &args, &out).into());
+        }
+        let worktrees = parse_worktree_list(&out.stdout)?;
+        // Validate the entire inventory before selection keys or backend args can lose bytes.
+        for wt in &worktrees {
+            path_arg(&wt.path)?;
+        }
+        Ok(worktrees)
     }
 
     /// Absolute path of a worktree's administrative directory.
@@ -1061,10 +1411,8 @@ impl Git {
     /// birth time a faithful worktree creation time. For the main worktree it
     /// is the repository's `.git` directory.
     pub fn worktree_git_dir(&self, path: &Path) -> Result<PathBuf> {
-        let out = self
-            .in_dir(path)
-            .run(&["rev-parse", "--absolute-git-dir"])?;
-        Ok(PathBuf::from(out.trim()))
+        self.in_dir(path)
+            .run_path(&["rev-parse", "--absolute-git-dir"])
     }
 
     /// Remove a worktree by path.
@@ -1082,18 +1430,6 @@ impl Git {
     pub fn worktree_unlock(&self, path: &Path) -> Result<()> {
         let path = path_arg(path)?;
         self.run(&["worktree", "unlock", path])?;
-        Ok(())
-    }
-
-    /// Prune stale worktree administrative entries.
-    ///
-    /// `wt remove` may fall back to `git worktree remove` on cross-filesystem
-    /// worktrees and can leave the worktree's git metadata registered even
-    /// after its directory is gone. A stale registration makes `git branch -D`
-    /// fail with "cannot delete branch used by worktree", so prune before
-    /// deleting a branch whose worktree `wt` claims to have removed.
-    pub fn worktree_prune(&self) -> Result<()> {
-        self.run(&["worktree", "prune"])?;
         Ok(())
     }
 
@@ -1130,7 +1466,7 @@ impl Git {
         let git = self.in_dir(path);
         // HEAD@{0} follows the deleted branch's reflog, not the linked
         // worktree's HEAD log. Read the latter's final new object explicitly.
-        let log = git.run(&[
+        let log = git.run_path(&[
             "rev-parse",
             "--path-format=absolute",
             "--git-path",
@@ -1300,26 +1636,67 @@ impl Git {
     ///
     /// Uses `--foreground` to wait for hooks to complete and `--yes` to skip
     /// wt's approval prompts (git-wipe already confirmed with the user).
-    /// `wt` deletes the associated branch itself; git-wipe skips its own
-    /// `git branch -D` for branches removed this way.
-    ///
-    /// When `force` is true, passes `--force` so removal succeeds despite
-    /// untracked/uncommitted changes. When `force_delete` is true, passes
-    /// `--force-delete` so branch deletion succeeds even when the branch has
-    /// commits not merged into a target.
-    pub fn worktrunk_remove(&self, target: &str, force: bool, force_delete: bool) -> Result<()> {
-        let mut args: Vec<&str> = vec!["remove", target, "--foreground", "--yes"];
+    /// Capability detection supports versions advertising branch retention;
+    /// older versions fail closed rather than deleting an unauthorized tip.
+    pub fn worktrunk_remove(&self, target: &str, force: bool) -> Result<()> {
+        let help = self.run_wt(&["remove", "--help"])?;
+        anyhow::ensure!(
+            help.contains("--no-delete-branch"),
+            "installed Worktrunk cannot retain branches; upgrade wt to a version supporting remove --no-delete-branch or use --no-worktrunk"
+        );
+        let mut args: Vec<&str> = vec![
+            "remove",
+            target,
+            "--foreground",
+            "--yes",
+            "--no-delete-branch",
+        ];
         if force {
             args.push("--force");
-        }
-        if force_delete {
-            args.push("--force-delete");
         }
         self.run_wt(&args)?;
         Ok(())
     }
 
     // ── Config operations ────────────────────────────────────────────
+
+    /// Values setup cannot replace locally, paired with the source the user must edit.
+    pub fn config_inherited_values(&self, key: &str) -> Result<Vec<(String, String)>> {
+        let read = |local: bool| -> Result<Vec<(String, String)>> {
+            let mut args = vec!["config", "--null", "--show-origin"];
+            if local {
+                // Includes are separate files even when included from repository-local config.
+                args.extend(["--local", "--no-includes"]);
+            }
+            args.extend(["--get-all", key]);
+            let output = self.spawn(&args)?;
+            if !output.status.success() {
+                let error = anyhow::Error::new(command_error("git", &args, &output));
+                return if is_unset_key(&error) {
+                    Ok(Vec::new())
+                } else {
+                    Err(error)
+                };
+            }
+            let text =
+                String::from_utf8(output.stdout).context("Git config sources must be UTF-8")?;
+            let fields: Vec<_> = text.split_terminator('\0').collect();
+            let (pairs, remainder) = fields.as_chunks::<2>();
+            anyhow::ensure!(
+                remainder.is_empty(),
+                "invalid Git config source records for {key}"
+            );
+            Ok(pairs
+                .iter()
+                .map(|[origin, value]| (origin.to_string(), value.to_string()))
+                .collect())
+        };
+        let local = read(true)?;
+        Ok(read(false)?
+            .into_iter()
+            .filter(|(origin, _)| !local.iter().any(|(local_origin, _)| local_origin == origin))
+            .collect())
+    }
 
     /// Get all values for a multi-valued config key.
     pub fn config_get_all(&self, key: &str) -> Result<Vec<String>> {
@@ -1377,6 +1754,7 @@ impl Git {
     /// `.git/config` even when `extensions.worktreeConfig` is enabled
     /// (where the default write scope would target the per-worktree
     /// config file instead).
+    #[cfg(test)]
     pub fn config_set(&self, key: &str, value: &str) -> Result<()> {
         self.run(&["config", "--local", key, value])?;
         Ok(())
@@ -1596,6 +1974,7 @@ pub struct Worktree {
 /// `*` marks the current branch and those entries are **excluded** from the
 /// result. `+` marks branches checked out in other linked worktrees; only its
 /// `+ ` prefix is stripped and the branch is kept.
+#[cfg(test)]
 fn parse_branch_list(output: &str) -> Vec<String> {
     output
         .lines()
@@ -1682,54 +2061,112 @@ fn parse_ref_tips(output: &str, prefix: &str) -> HashMap<String, String> {
         .collect()
 }
 
-/// Parse `git worktree list --porcelain` output.
-fn parse_worktree_list(output: &str) -> Vec<Worktree> {
-    let mut worktrees = Vec::new();
-    let mut current: Option<Worktree> = None;
+/// Preserve filesystem bytes on Unix instead of interpreting Git's display quoting.
+fn native_path(bytes: &[u8]) -> Result<PathBuf> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        Ok(PathBuf::from(std::ffi::OsStr::from_bytes(bytes)))
+    }
+    #[cfg(not(unix))]
+    {
+        Ok(PathBuf::from(std::str::from_utf8(bytes).context(
+            "Git path is not UTF-8; move the worktree to a UTF-8 path before retrying",
+        )?))
+    }
+}
 
-    for line in output.lines() {
-        if let Some(path) = line.strip_prefix("worktree ") {
-            if let Some(wt) = current.take() {
-                worktrees.push(wt);
+/// Parse NUL attributes and empty-attribute record boundaries, failing closed on damage.
+fn parse_worktree_list(output: &[u8]) -> Result<Vec<Worktree>> {
+    let malformed = |reason| MalformedWorktreeInventory { reason };
+    let fields = output
+        .strip_suffix(b"\0")
+        .ok_or_else(|| malformed("missing NUL terminator"))?;
+    let mut worktrees = Vec::new();
+    let mut paths = HashSet::new();
+    let mut current: Option<Worktree> = None;
+    let mut seen = HashSet::new();
+    for field in fields.split(|b| *b == 0) {
+        if field.is_empty() {
+            let wt = current.take().ok_or_else(|| malformed("empty record"))?;
+            // A missing branch/detached marker could otherwise hide a checked-out ref from CAS.
+            let valid = if wt.is_bare {
+                !seen.contains(b"HEAD".as_slice())
+                    && !seen.contains(b"branch".as_slice())
+                    && !seen.contains(b"detached".as_slice())
+            } else {
+                seen.contains(b"HEAD".as_slice())
+                    && (seen.contains(b"branch".as_slice()) ^ seen.contains(b"detached".as_slice()))
+            };
+            if !valid {
+                return Err(malformed("incomplete or conflicting checkout attributes").into());
+            }
+            if !paths.insert(wt.path.clone()) {
+                return Err(malformed("duplicate worktree path").into());
+            }
+            worktrees.push(wt);
+            seen.clear();
+            continue;
+        }
+        let (key, value) = match field.iter().position(|b| *b == b' ') {
+            Some(index) => (&field[..index], Some(&field[index + 1..])),
+            None => (field, None),
+        };
+        if !seen.insert(key) {
+            return Err(malformed("duplicate attribute").into());
+        }
+        if key == b"worktree" {
+            if current.is_some() {
+                return Err(malformed("missing record boundary").into());
+            }
+            let path = native_path(value.ok_or_else(|| malformed("missing worktree path"))?)?;
+            if !path.has_root() {
+                return Err(malformed("worktree path has no filesystem root").into());
             }
             current = Some(Worktree {
-                path: PathBuf::from(path),
+                path,
                 branch: None,
                 is_bare: false,
                 is_locked: false,
                 lock_reason: None,
             });
-        } else if let Some(branch) = line.strip_prefix("branch ") {
-            if let Some(ref mut wt) = current {
-                // Strip refs/heads/ prefix
+            continue;
+        }
+        let wt = current
+            .as_mut()
+            .ok_or_else(|| malformed("attribute before worktree path"))?;
+        match (key, value) {
+            (b"HEAD", Some(oid))
+                if matches!(oid.len(), 40 | 64) && oid.iter().all(u8::is_ascii_hexdigit) => {}
+            (b"branch", Some(branch)) => {
+                let name = branch
+                    .strip_prefix(b"refs/heads/")
+                    .filter(|name| !name.is_empty())
+                    .ok_or_else(|| malformed("invalid branch attribute"))?;
                 wt.branch = Some(
-                    branch
-                        .strip_prefix("refs/heads/")
-                        .unwrap_or(branch)
-                        .to_string(),
+                    std::str::from_utf8(name)
+                        .map_err(|_| malformed("branch name is not UTF-8"))?
+                        .into(),
                 );
             }
-        } else if line == "bare"
-            && let Some(ref mut wt) = current
-        {
-            wt.is_bare = true;
-        } else if line == "locked"
-            && let Some(ref mut wt) = current
-        {
-            wt.is_locked = true;
-        } else if let Some(reason) = line.strip_prefix("locked ")
-            && let Some(ref mut wt) = current
-        {
-            wt.is_locked = true;
-            wt.lock_reason = Some(reason.to_string());
+            (b"bare", None) => wt.is_bare = true,
+            (b"detached", None) => {}
+            (b"locked", reason) => {
+                wt.is_locked = true;
+                wt.lock_reason = reason
+                    .map(std::str::from_utf8)
+                    .transpose()
+                    .map_err(|_| malformed("lock reason is not UTF-8"))?
+                    .map(str::to_owned);
+            }
+            (b"prunable", _) => {}
+            _ => return Err(malformed("unknown or invalid attribute").into()),
         }
     }
-
-    if let Some(wt) = current {
-        worktrees.push(wt);
+    if current.is_some() || worktrees.is_empty() {
+        return Err(malformed("missing final record boundary").into());
     }
-
-    worktrees
+    Ok(worktrees)
 }
 
 #[cfg(test)]
@@ -2199,21 +2636,108 @@ local-only\0";
     }
 
     #[test]
+    fn worktree_inventory_rejects_truncation_conflicts_and_unrecognized_records() {
+        let valid = b"worktree /repo\0HEAD 1111111111111111111111111111111111111111\0branch refs/heads/main\0\0";
+        assert!(parse_worktree_list(valid).is_ok());
+        for end in 0..valid.len() {
+            assert!(
+                parse_worktree_list(&valid[..end]).is_err(),
+                "accepted prefix {end}"
+            );
+        }
+        for fields in [
+            "branch refs/heads/main\0",
+            "HEAD bad\0detached\0",
+            "HEAD 1111111111111111111111111111111111111111\0",
+            "bare\0detached\0",
+            "bare\0bare\0",
+            "bare\0unknown\0",
+            "HEAD 1111111111111111111111111111111111111111\0branch refs/heads/main\0detached\0",
+        ] {
+            let data = format!("worktree /repo\0{fields}\0");
+            assert!(
+                parse_worktree_list(data.as_bytes())
+                    .unwrap_err()
+                    .downcast_ref::<MalformedWorktreeInventory>()
+                    .is_some(),
+                "{fields:?}"
+            );
+        }
+        let duplicate = [valid.as_slice(), valid.as_slice()].concat();
+        assert!(parse_worktree_list(&duplicate).is_err());
+        assert!(parse_worktree_list(b"bare\0\0").is_err());
+    }
+
+    #[test]
+    fn worktree_inventory_preserves_detached_paths_and_multiline_lock_reasons() -> Result<()> {
+        let path = "/repo/ space\t\"é\n ";
+        let data = format!(
+            "worktree {path}\0HEAD 1111111111111111111111111111111111111111\0detached\0locked reason\nwith tab\t\0prunable missing directory\0\0"
+        );
+        let worktrees = parse_worktree_list(data.as_bytes())?;
+        assert_eq!(worktrees[0].path, Path::new(path));
+        assert!(worktrees[0].branch.is_none());
+        assert!(worktrees[0].is_locked);
+        assert_eq!(
+            worktrees[0].lock_reason.as_deref(),
+            Some("reason\nwith tab\t")
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn worktree_admin_paths_preserve_trailing_whitespace_and_newlines() -> Result<()> {
+        let (dir, git) = crate::test_helpers::init_repo()?;
+        let path = dir.path().join(" quote\"\ttab-é\n ");
+        git.run(&["worktree", "add", "-b", "feature/path", path_arg(&path)?])?;
+        let admin = git.worktree_git_dir(&path)?;
+        assert!(admin.is_dir(), "{admin:?}");
+        let dotgit = std::fs::read(path.join(".git"))?;
+        assert_eq!(
+            native_path(
+                dotgit
+                    .strip_prefix(b"gitdir: ")
+                    .unwrap()
+                    .strip_suffix(b"\n")
+                    .unwrap()
+            )?,
+            admin
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn worktree_inventory_preserves_native_bytes_before_explicit_encoding_refusal() -> Result<()> {
+        use std::os::unix::ffi::OsStrExt;
+        let trees = parse_worktree_list(b"worktree /repo/\xff\0bare\0\0")?;
+        assert_eq!(trees[0].path.as_os_str().as_bytes(), b"/repo/\xff");
+        assert!(
+            path_arg(&trees[0].path)
+                .unwrap_err()
+                .downcast_ref::<UnsupportedWorktreePath>()
+                .is_some()
+        );
+        Ok(())
+    }
+
+    #[test]
     fn parse_worktree_list_reads_the_porcelain_format() {
         let output = "\
 worktree /home/user/project
-HEAD abc1234
+HEAD 1111111111111111111111111111111111111111
 branch refs/heads/main
 
 worktree /home/user/project-feature
-HEAD def5678
+HEAD 2222222222222222222222222222222222222222
 branch refs/heads/feature/foo
 
 worktree /home/user/project-bare
-HEAD 000000
 bare
+
 ";
-        let worktrees = parse_worktree_list(output);
+        let worktrees = parse_worktree_list(output.replace('\n', "\0").as_bytes()).unwrap();
         assert_eq!(worktrees.len(), 3);
 
         assert_eq!(worktrees[0].path, PathBuf::from("/home/user/project"));
@@ -2234,25 +2758,24 @@ bare
     }
 
     #[test]
-    fn parse_worktree_list_empty() {
-        let worktrees = parse_worktree_list("");
-        assert!(worktrees.is_empty());
+    fn parse_worktree_list_rejects_an_empty_inventory() {
+        assert!(parse_worktree_list(b"").is_err());
     }
 
     #[test]
     fn parse_worktree_list_locked_no_reason() {
         let output = "\
 worktree /home/user/project
-HEAD abc1234
+HEAD 1111111111111111111111111111111111111111
 branch refs/heads/main
 
 worktree /home/user/project-feature
-HEAD def5678
+HEAD 2222222222222222222222222222222222222222
 branch refs/heads/feature/foo
 locked
 
 ";
-        let worktrees = parse_worktree_list(output);
+        let worktrees = parse_worktree_list(output.replace('\n', "\0").as_bytes()).unwrap();
         assert_eq!(worktrees.len(), 2);
 
         assert!(!worktrees[0].is_locked);
@@ -2266,16 +2789,16 @@ locked
     fn parse_worktree_list_locked_with_reason() {
         let output = "\
 worktree /home/user/project
-HEAD abc1234
+HEAD 1111111111111111111111111111111111111111
 branch refs/heads/main
 
 worktree /home/user/project-feature
-HEAD def5678
+HEAD 2222222222222222222222222222222222222222
 branch refs/heads/feature/foo
 locked work in progress, do not remove
 
 ";
-        let worktrees = parse_worktree_list(output);
+        let worktrees = parse_worktree_list(output.replace('\n', "\0").as_bytes()).unwrap();
         assert_eq!(worktrees.len(), 2);
 
         assert!(!worktrees[0].is_locked);
@@ -2370,11 +2893,231 @@ locked work in progress, do not remove
         let branches = git.local_branches()?;
         assert!(branches.contains(&"feature/to-delete".to_string()));
 
-        git.branch_delete("feature/to-delete")?;
+        let expected = git.ref_tips("refs/heads/")?["feature/to-delete"].clone();
+        git.branch_delete("feature/to-delete", &expected)?;
 
         let branches = git.local_branches()?;
         assert!(!branches.contains(&"feature/to-delete".to_string()));
 
+        Ok(())
+    }
+
+    #[test]
+    fn conditional_deletion_preserves_changed_tips_config_and_reflogs() -> Result<()> {
+        let (dir, git) = crate::test_helpers::init_repo_with_branches()?;
+        let branch = "feature/done";
+        let expected = git.ref_tips("refs/heads/")?[branch].clone();
+        git.config_set("branch.feature/done.description", "keep until deleted")?;
+        git.run(&["update-ref", "refs/heads/feature/done", "feature/wip"])?;
+        let reflog = dir.path().join(".git/logs/refs/heads/feature/done");
+        let before = std::fs::read(&reflog)?;
+        assert!(git.branch_delete(branch, &expected).is_err());
+        assert_eq!(std::fs::read(&reflog)?, before);
+        assert_eq!(
+            git.config_get("branch.feature/done.description")?
+                .as_deref(),
+            Some("keep until deleted")
+        );
+        let actual = git.ref_tips("refs/heads/")?[branch].clone();
+        // A direct stale CAS must fail even without the preliminary check.
+        assert!(
+            git.run(&[
+                "update-ref",
+                "--no-deref",
+                "-d",
+                "refs/heads/feature/done",
+                &expected
+            ])
+            .is_err()
+        );
+        assert_eq!(git.ref_tips("refs/heads/")?[branch], actual);
+        git.branch_delete(branch, &actual)?;
+        assert!(!reflog.exists());
+        assert_eq!(git.config_get("branch.feature/done.description")?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn conditional_deletion_preserves_real_operation_reservations_in_every_worktree() -> Result<()>
+    {
+        for operation in ["bisect", "rebase-merge", "rebase-apply", "update-refs"] {
+            for linked in [false, true] {
+                let (dir, git) = crate::test_helpers::init_repo()?;
+                git.run(&["checkout", "-b", "topic"])?;
+                for index in 0..4 {
+                    std::fs::write(dir.path().join("README.md"), format!("topic {index}"))?;
+                    git.run(&["commit", "-am", &format!("topic {index}")])?;
+                }
+                if operation == "update-refs" {
+                    git.run(&["branch", "reserved"])?;
+                }
+                git.run(&["checkout", "main"])?;
+                std::fs::write(dir.path().join("README.md"), "conflicting main")?;
+                git.run(&["commit", "-am", "main change"])?;
+                let path = if linked {
+                    let path = dir.path().join("linked");
+                    git.run(&["worktree", "add", path_arg(&path)?, "topic"])?;
+                    path
+                } else {
+                    git.run(&["checkout", "topic"])?;
+                    dir.path().to_path_buf()
+                };
+                let active = git.in_dir(&path);
+                if operation == "bisect" {
+                    active.run(&["bisect", "start", "HEAD", "HEAD~4"])?;
+                } else {
+                    let flag = match operation {
+                        "rebase-apply" => "--apply",
+                        "update-refs" => "--update-refs",
+                        _ => "--merge",
+                    };
+                    // The real conflict pauses Git after it has detached HEAD and written state.
+                    assert!(active.run(&["rebase", flag, "main"]).is_err());
+                }
+                assert!(!active.run_exit_code(&["symbolic-ref", "--quiet", "HEAD"])?);
+                let branch = if operation == "update-refs" {
+                    "reserved"
+                } else {
+                    "topic"
+                };
+                let expected = git.ref_tips("refs/heads/")?[branch].clone();
+                git.config_set(&format!("branch.{branch}.description"), "keep")?;
+                let reflog = dir.path().join(format!(".git/logs/refs/heads/{branch}"));
+                let before = std::fs::read(&reflog)?;
+                for missing in [false, true] {
+                    if missing {
+                        if !linked {
+                            break;
+                        }
+                        std::fs::remove_dir_all(&path)?;
+                    }
+                    assert!(
+                        git.branch_delete(branch, &expected).is_err(),
+                        "{operation}, linked={linked}, missing={missing}"
+                    );
+                    assert_eq!(git.ref_tips("refs/heads/")?[branch], expected);
+                    assert_eq!(std::fs::read(&reflog)?, before);
+                    assert_eq!(
+                        git.config_get(&format!("branch.{branch}.description"))?
+                            .as_deref(),
+                        Some("keep")
+                    );
+                    // A normal ref update proves the refusal released the prepared transaction.
+                    git.run(&["update-ref", &format!("refs/heads/{branch}"), &expected])?;
+                }
+                git.run(&["branch", "unrelated", "main"])?;
+                let unrelated = git.ref_tips("refs/heads/")?["unrelated"].clone();
+                git.branch_delete("unrelated", &unrelated)?;
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn conditional_deletion_fails_closed_for_incomplete_or_unreadable_registration_state()
+    -> Result<()> {
+        for damaged in [
+            "HEAD",
+            "gitdir",
+            "commondir",
+            "rebase-merge/head-name",
+            "rebase-merge/update-refs",
+        ] {
+            let (dir, git) = crate::test_helpers::init_repo()?;
+            git.run(&["branch", "topic"])?;
+            git.run(&["worktree", "add", "--detach", "linked"])?;
+            let state = dir.path().join(".git/worktrees/linked");
+            if !damaged.contains('/') {
+                std::fs::remove_file(state.join(damaged))?;
+            } else {
+                std::fs::create_dir(state.join("rebase-merge"))?;
+                if damaged.ends_with("update-refs") {
+                    std::fs::write(state.join("rebase-merge/head-name"), "detached HEAD\n")?;
+                    std::fs::write(state.join(damaged), "refs/heads/topic\ninvalid\n")?;
+                } else {
+                    // A directory in place of a file gives a deterministic read failure even as root.
+                    std::fs::create_dir(state.join(damaged))?;
+                }
+            }
+            let expected = git.ref_tips("refs/heads/")?["topic"].clone();
+            assert!(git.branch_delete("topic", &expected).is_err());
+            assert_eq!(git.ref_tips("refs/heads/")?["topic"], expected);
+            git.run(&["update-ref", "refs/heads/topic", &expected])?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn conditional_deletion_refuses_registered_checkouts_even_when_the_directory_is_missing()
+    -> Result<()> {
+        let (dir, git) = crate::test_helpers::init_repo_with_branches()?;
+        let expected = git.ref_tips("refs/heads/")?["feature/done"].clone();
+        let wt = dir.path().join("linked");
+        git.run(&["worktree", "add", path_arg(&wt)?, "feature/done"])?;
+        git.config_set("branch.feature/done.description", "keep")?;
+        let reflog = dir.path().join(".git/logs/refs/heads/feature/done");
+        let before = std::fs::read(&reflog)?;
+        for missing in [false, true] {
+            if missing {
+                std::fs::remove_dir_all(&wt)?;
+            }
+            let error = git.branch_delete("feature/done", &expected).unwrap_err();
+            assert!(error.to_string().contains("registered worktree"), "{error}");
+            assert_eq!(std::fs::read(&reflog)?, before);
+            assert_eq!(
+                git.config_get("branch.feature/done.description")?
+                    .as_deref(),
+                Some("keep")
+            );
+        }
+        let main = git.ref_tips("refs/heads/")?["main"].clone();
+        assert!(git.branch_delete("main", &main).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn conditional_deletion_refuses_symbolic_branches_without_touching_the_target() -> Result<()> {
+        let (_dir, git) = crate::test_helpers::init_repo()?;
+        git.run(&["symbolic-ref", "refs/heads/alias", "refs/heads/main"])?;
+        git.config_set("branch.alias.description", "keep")?;
+        let expected = git.ref_tips("refs/heads/")?["main"].clone();
+        assert!(
+            git.branch_delete("alias", &expected)
+                .unwrap_err()
+                .to_string()
+                .contains("symbolic ref")
+        );
+        assert_eq!(
+            git.run(&["symbolic-ref", "refs/heads/alias"])?,
+            "refs/heads/main"
+        );
+        assert_eq!(git.ref_tips("refs/heads/")?["main"], expected);
+        assert_eq!(
+            git.config_get("branch.alias.description")?.as_deref(),
+            Some("keep")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn conditional_deletion_cleans_only_the_literal_branch_section() -> Result<()> {
+        let (_dir, git) = crate::test_helpers::init_repo()?;
+        git.run(&["branch", "topic.one"])?;
+        git.config_set("branch.topic.one.description", "remove")?;
+        git.config_set("branch.topicXone.description", "keep")?;
+        git.config_set("branch.topic.one.child.description", "keep child")?;
+        let expected = git.ref_tips("refs/heads/")?["topic.one"].clone();
+        git.branch_delete("topic.one", &expected)?;
+        assert_eq!(git.config_get("branch.topic.one.description")?, None);
+        assert_eq!(
+            git.config_get("branch.topicXone.description")?.as_deref(),
+            Some("keep")
+        );
+        assert_eq!(
+            git.config_get("branch.topic.one.child.description")?
+                .as_deref(),
+            Some("keep child")
+        );
         Ok(())
     }
 
@@ -3070,7 +3813,7 @@ locked work in progress, do not remove
         let before = git.run(&["rev-parse", "HEAD"])?;
 
         // Pull should fast-forward
-        git.pull_ff_only()?;
+        git.pull_ff_only("origin", "main")?;
 
         let after = git.run(&["rev-parse", "HEAD"])?;
         assert_ne!(before, after, "HEAD should have advanced after pull");
@@ -3145,7 +3888,7 @@ locked work in progress, do not remove
             .output()?;
 
         // Pull in the linked worktree
-        git.pull_ff_only_in(&wt_path)?;
+        git.pull_ff_only_in(&wt_path, "origin", "feature/wt-pull")?;
 
         // The new file should exist in the worktree
         assert!(wt_path.join("wt-new.txt").exists());

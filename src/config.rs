@@ -68,7 +68,13 @@ fn parse_bool(input: &str) -> Result<bool> {
 /// Unknown keys are refused too: they would be written and then ignored.
 pub fn validate_value(key: &str, value: &str) -> Result<()> {
     match key.to_ascii_lowercase().as_str() {
-        "protected" | "ignore" | "remote" => {}
+        "protected" | "ignore" => {
+            // Compile with the runtime filter's parser so accepted writes remain consumable.
+            crate::branches::build_matcher(&[value.to_string()]).context(
+                "invalid branch glob; correct unmatched brackets, braces or escapes before saving",
+            )?;
+        }
+        "remote" => {}
         "forgerepo" => {
             anyhow::ensure!(
                 !value.trim().is_empty() && !value.chars().any(char::is_whitespace),
@@ -160,17 +166,21 @@ pub fn normalize_key(key: &str) -> Result<String> {
     Ok(format!("wipe.{short}"))
 }
 
-/// Branch flags use the same boolean validation as other persisted flags.
-pub fn validate_key_value(full_key: &str, value: &str) -> Result<()> {
+/// Validate and canonicalize accepted booleans before Git persists literal text.
+pub fn normalize_value(full_key: &str, value: &str) -> Result<String> {
     if let Some(key) = full_key.strip_prefix("wipe.") {
-        validate_value(key, value)
+        validate_value(key, value)?;
+        match key {
+            // Git's typed reader rejects padded literal booleans accepted by our parser.
+            "worktrunk" | "noremote" | "ignorelocks" | "checkbusy" => {
+                Ok(parse_bool(value)?.to_string())
+            }
+            "forge" => Ok(value.parse::<ForgeSetting>()?.to_string()),
+            _ => Ok(value.to_owned()),
+        }
     } else {
-        // Git's boolean reader rejects padded text; never persist a flag it cannot reload.
-        anyhow::ensure!(
-            value == value.trim(),
-            "use a boolean without surrounding whitespace"
-        );
-        parse_bool(value).map(|_| ())
+        // Branch flags must round-trip through the same typed Git reader as wipe flags.
+        Ok(parse_bool(value)?.to_string())
     }
 }
 
@@ -334,6 +344,7 @@ impl Config {
     }
 
     /// Persist configuration to the `[wipe]` git config section.
+    #[cfg(test)]
     pub fn save(&self, git: &Git) -> Result<()> {
         match self.check_busy {
             Some(value) => git.config_set(
@@ -468,9 +479,10 @@ impl Config {
     }
 
     fn collect_setup(git: &Git, ui: &Ui, persist: bool) -> Result<Self> {
-        // An unreadable existing configuration must not lock the user out of
-        // the very command that rewrites it.
-        let existing = Self::try_load(git).ok().flatten();
+        // Rebuilding from defaults after a load failure would discard unrelated settings.
+        let existing = Self::try_load(git).context(
+            "cannot run setup with invalid configuration; fix the reported key with `git wipe config set <key> <value>` or `git config --show-origin --get-all <key>` first",
+        )?;
         if existing.is_some() {
             ui.heading("Reconfiguring git-wipe.");
             ui.muted("  Current values are pre-filled: press Enter at each step to keep them.");
@@ -544,7 +556,9 @@ impl Config {
         let available_remotes = git.remotes()?;
         let (remotes, no_remote) = if available_remotes.is_empty() {
             ui.muted("No remotes configured. Remote deletion will remain disabled until enabled explicitly.");
-            (None, Some(true))
+            existing
+                .as_ref()
+                .map_or((None, Some(true)), |c| (c.remotes.clone(), c.no_remote))
         } else {
             let defaults = remote_defaults(&available_remotes, existing.as_ref());
             ui.muted("Selected remotes allow deleting branches on the remote repositories, not just local remote-tracking refs. Select none to disable remote deletion; fetching and local cleanup still run.");
@@ -556,25 +570,53 @@ impl Config {
                 &[],
                 false,
             )?;
-            let no_remote = Some(selected.is_empty());
-            (
-                resolve_remotes(selected, &available_remotes, existing.as_ref()),
-                no_remote,
-            )
+            let unchanged = available_remotes
+                .iter()
+                .zip(&defaults)
+                .filter(|(_, selected)| **selected)
+                .map(|(remote, _)| remote)
+                .eq(selected.iter());
+            // Accepting the enabled default must not turn inheritance into a local false.
+            let no_remote = if !selected.is_empty()
+                && existing.as_ref().is_some_and(|c| c.no_remote != Some(true))
+            {
+                existing.as_ref().and_then(|c| c.no_remote)
+            } else {
+                Some(selected.is_empty())
+            };
+            if unchanged && let Some(current) = &existing {
+                // Unavailable remotes and disabled selections are not edits to the stored list.
+                (current.remotes.clone(), current.no_remote)
+            } else {
+                (
+                    resolve_remotes(selected, &available_remotes, existing.as_ref()),
+                    no_remote,
+                )
+            }
         };
 
         // ── Worktrunk integration ────────────────────────────────────
         let worktrunk = if crate::git::worktrunk_available() {
-            let default = existing.as_ref().and_then(|c| c.worktrunk).unwrap_or(true);
+            let current = existing.as_ref().and_then(|c| c.worktrunk);
+            // Match resolve_worktrunk's configuration/auto-detection priority so accepting
+            // the displayed default cannot silently select a different runtime backend.
+            let default = match current {
+                Some(value) => value,
+                None => git.worktrunk_config_exists()?,
+            };
             let use_wt = ui.confirm(WORKTRUNK_PROMPT, default)?;
-            Some(use_wt)
+            if use_wt == default {
+                current
+            } else {
+                Some(use_wt)
+            }
         } else {
             // Not asked, so keep whatever was stored.
             existing.as_ref().and_then(|c| c.worktrunk)
         };
 
         // ── Forge ────────────────────────────────────────────────────
-        let forge = forge_step(git, ui, existing.as_ref().and_then(|c| c.forge));
+        let forge = forge_step(git, ui, existing.as_ref().and_then(|c| c.forge))?;
 
         // ── Save ─────────────────────────────────────────────────────
 
@@ -599,14 +641,103 @@ impl Config {
             // Setup does not prompt for destination overrides; retain power-user settings.
             forge_repos: existing.as_ref().and_then(|c| c.forge_repos.clone()),
         };
-        config.finish_setup(git, ui, persist)?;
+        config.finish_setup(git, ui, persist, existing.as_ref())?;
 
-        Ok(config)
+        if persist {
+            // Re-read inheritance rather than returning the wizard's effective snapshot.
+            Self::try_load(git)?.context("setup saved no readable configuration")
+        } else {
+            Ok(config)
+        }
     }
 
-    fn finish_setup(&self, git: &Git, ui: &Ui, persist: bool) -> Result<()> {
+    fn finish_setup(
+        &self,
+        git: &Git,
+        ui: &Ui,
+        persist: bool,
+        existing: Option<&Self>,
+    ) -> Result<()> {
+        // Validate every answer before any write, including first-run and preview setup.
+        for (key, patterns) in [("protected", &self.protected), ("ignore", &self.ignore)] {
+            for pattern in patterns {
+                validate_value(key, pattern)
+                    .with_context(|| format!("invalid wipe.{key} pattern {pattern:?}"))?;
+            }
+        }
+        let mut lists = Vec::new();
+        for (key, answers, previous) in [
+            (
+                "wipe.protected",
+                self.protected.as_slice(),
+                existing.map(|c| c.protected.as_slice()),
+            ),
+            (
+                "wipe.ignore",
+                self.ignore.as_slice(),
+                existing.map(|c| c.ignore.as_slice()),
+            ),
+            (
+                "wipe.remote",
+                self.remotes.as_deref().unwrap_or_default(),
+                existing.map(|c| c.remotes.as_deref().unwrap_or_default()),
+            ),
+        ] {
+            // Defaults deduplicate the UI choices; preserve the original records verbatim.
+            if previous.is_some_and(|values| {
+                order_like(values.to_vec(), None) == order_like(answers.to_vec(), None)
+            }) {
+                continue;
+            }
+            let inherited = git.config_inherited_values(key)?;
+            for (origin, value) in &inherited {
+                anyhow::ensure!(
+                    answers.contains(value),
+                    "cannot remove inherited {key} = {value} from {origin}; edit that source with `git config --file <source-path> --fixed-value --unset-all {key} <value>` (use `git config --show-origin --get-all {key}` to locate it)"
+                );
+            }
+            let local: Vec<_> = answers
+                .iter()
+                .filter(|value| !inherited.iter().any(|(_, inherited)| inherited == *value))
+                .cloned()
+                .collect();
+            lists.push((key, local));
+        }
         if persist {
-            self.save(git)?;
+            // Validate the entire plan before the first write, so rejected inheritance edits
+            // cannot partially persist answers from earlier questions.
+            for (key, values) in lists {
+                git.config_unset_all(key)?;
+                for value in values {
+                    git.config_add(key, &value)?;
+                }
+            }
+            for (key, answer, previous) in [
+                (
+                    "wipe.noremote",
+                    self.no_remote.map(|v| v.to_string()),
+                    existing.and_then(|c| c.no_remote).map(|v| v.to_string()),
+                ),
+                (
+                    "wipe.worktrunk",
+                    self.worktrunk.map(|v| v.to_string()),
+                    existing.and_then(|c| c.worktrunk).map(|v| v.to_string()),
+                ),
+                (
+                    "wipe.forge",
+                    self.forge.map(|v| v.to_string()),
+                    existing.and_then(|c| c.forge).map(|v| v.to_string()),
+                ),
+            ] {
+                if answer != previous {
+                    match answer {
+                        Some(value) => {
+                            git.config_set_scoped(key, &value, crate::git::ConfigWriteScope::Local)?
+                        }
+                        None => git.config_unset_all(key)?,
+                    }
+                }
+            }
             ui.success(&format!(
                 "Configuration saved to git config [{SECTION}] section."
             ));
@@ -620,24 +751,22 @@ impl Config {
 /// Offer forge-backed merge detection when a remote points at a known forge.
 ///
 /// Only identifies forges from remote URLs: nothing is contacted, so it works
-/// offline and with no credentials. Setup must never fail because of it, so
-/// every problem here, a failed prompt included, just means "not enabled".
+/// offline and with no credentials. Detection is best-effort, but prompt
+/// cancellation must abort setup before any answers are saved.
 ///
 /// `current` is the setting already in place (a re-run of the wizard). With
 /// nothing detected there is nothing to ask, so it is kept as it is rather than
 /// wiped; otherwise it only picks the default answer.
-fn forge_step(git: &Git, ui: &Ui, current: Option<ForgeSetting>) -> Option<ForgeSetting> {
+fn forge_step(git: &Git, ui: &Ui, current: Option<ForgeSetting>) -> Result<Option<ForgeSetting>> {
     let remotes = git.remotes().unwrap_or_default();
     let detections = forge::detect_remotes(git, &remotes);
     if detections.is_empty() {
-        return current;
+        return Ok(current);
     }
 
     let question = forge_question(&detections);
-    let confirmed = ui
-        .confirm(&question, forge_default(current))
-        .unwrap_or(false);
-    forge_result(current, confirmed)
+    let confirmed = ui.confirm(&question, forge_default(current))?;
+    Ok(forge_result(current, confirmed))
 }
 
 /// Whether the forge question is pre-answered "yes": only when it is enabled.
@@ -655,7 +784,8 @@ fn forge_result(current: Option<ForgeSetting>, confirmed: bool) -> Option<ForgeS
             .filter(|f| f.is_enabled())
             .or(Some(ForgeSetting::Auto))
     } else {
-        current.filter(|f| !f.is_enabled())
+        // An explicit false overrides an inherited opt-in; unsetting would expose it again.
+        current.map(|_| ForgeSetting::Off)
     }
 }
 
@@ -719,7 +849,9 @@ fn resolve_remotes(
     existing: Option<&Config>,
 ) -> Option<Vec<String>> {
     if selected.is_empty() {
-        return None;
+        // Disabling deletion is a scalar override, not removal of inherited destinations.
+        // Retaining the list also makes a later re-enable restore the same policy.
+        return existing.and_then(|config| config.remotes.clone());
     }
     let was_all = existing.is_some_and(|c| c.remotes.is_none() && c.no_remote != Some(true));
     if was_all && available.iter().all(|r| selected.contains(r)) {
@@ -775,6 +907,39 @@ pub fn load_or_setup(git: &Git, ui: &Ui) -> Result<Config> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn setup_writes_only_changed_local_answers_and_preserves_inherited_lists() -> anyhow::Result<()>
+    {
+        let (dir, git) = crate::test_helpers::init_repo()?;
+        let source = dir.path().join("inherited.config");
+        std::fs::write(
+            &source,
+            "[wipe]\nprotected = main\nprotected = main\nnoremote = true\nforge = true\n",
+        )?;
+        git.config_set("include.path", source.to_str().unwrap())?;
+        git.config_set("wipe.jobs", "04")?;
+        git.config_set("wipe.ignorelocks", "off")?;
+        let previous = super::Config::try_load(&git)?.unwrap();
+        let mut answers = previous.clone();
+        answers.protected = vec!["main".into(), "release/*".into()];
+        answers.no_remote = Some(false);
+        answers.forge = Some(crate::forge::ForgeSetting::Off);
+        let before = std::fs::read(dir.path().join(".git/config"))?;
+        answers.finish_setup(&git, &crate::ui::Ui::new(), false, Some(&previous))?;
+        assert_eq!(std::fs::read(dir.path().join(".git/config"))?, before);
+        answers.finish_setup(&git, &crate::ui::Ui::new(), true, Some(&previous))?;
+        let loaded = super::Config::try_load(&git)?.unwrap();
+        assert_eq!(loaded.protected, ["main", "main", "release/*"]);
+        assert_eq!(loaded.no_remote, Some(false));
+        assert_eq!(loaded.forge, Some(crate::forge::ForgeSetting::Off));
+        assert_eq!(git.config_get("wipe.jobs")?.as_deref(), Some("04"));
+        assert_eq!(git.config_get("wipe.ignorelocks")?.as_deref(), Some("off"));
+        let saved = std::fs::read(dir.path().join(".git/config"))?;
+        loaded.finish_setup(&git, &crate::ui::Ui::new(), true, Some(&loaded))?;
+        assert_eq!(std::fs::read(dir.path().join(".git/config"))?, saved);
+        Ok(())
+    }
+
+    #[test]
     fn check_busy_roundtrips_absence_and_explicit_false() -> anyhow::Result<()> {
         let (_dir, git) = crate::test_helpers::init_repo()?;
         for value in [None, Some(false), Some(true), None] {
@@ -825,10 +990,10 @@ mod tests {
             protected: vec!["release/*".into()],
             ..Config::default()
         };
-        cfg.finish_setup(&git, &Ui::new(), false)?;
+        cfg.finish_setup(&git, &Ui::new(), false, None)?;
         assert_eq!(std::fs::read(&path)?, before);
         assert_eq!(cfg.protected, ["release/*"]);
-        cfg.finish_setup(&git, &Ui::new(), true)?;
+        cfg.finish_setup(&git, &Ui::new(), true, None)?;
         assert_eq!(Config::try_load(&git)?.unwrap().protected, cfg.protected);
         assert_eq!(Config::try_load(&git)?.unwrap().no_remote, Some(true));
         Ok(())
@@ -1579,7 +1744,7 @@ mod tests {
             Some(ForgeSetting::Off)
         );
         assert_eq!(forge_result(kind, true), kind);
-        assert_eq!(forge_result(kind, false), None);
+        assert_eq!(forge_result(kind, false), Some(ForgeSetting::Off));
     }
 
     /// Feeding the defaults back as the answers must rebuild the same config.

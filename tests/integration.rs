@@ -16,6 +16,71 @@ use common::{
 
 // ── CLI basics ───────────────────────────────────────────────────────
 
+#[cfg(unix)]
+#[test]
+fn cleanup_without_worktree_removal_does_not_require_the_configured_worktrunk_backend() {
+    let dir = init_repo();
+    configure(&dir);
+    add_branches(&dir);
+    let wt = add_merged_worktree(&dir, "feature/checkout", "checkout");
+    // Keep this checkout out of branch deletion while exercising both cleanup modes.
+    assert!(
+        StdCommand::new("git")
+            .args(["config", "branch.feature/checkout.wipe-protected", "true"])
+            .current_dir(dir.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        StdCommand::new("git")
+            .args(["config", "wipe.worktrunk", "true"])
+            .current_dir(dir.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    // Restrict only the child's PATH: Git is usable, but an installed wt cannot leak in.
+    let bin = tempfile::tempdir().unwrap();
+    let git = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|path| path.join("git"))
+        .find(|path| path.is_file())
+        .unwrap()
+        .canonicalize()
+        .unwrap();
+    std::os::unix::fs::symlink(git, bin.path().join("git")).unwrap();
+    assert!(
+        StdCommand::new("wt")
+            .env("PATH", bin.path())
+            .output()
+            .is_err()
+    );
+    let run = |extra: &[&str]| {
+        let mut cmd = Command::new(assert_cmd::cargo::cargo_bin!("git-wipe"));
+        cmd.current_dir(dir.path())
+            .env("PATH", bin.path())
+            .args(["--json", "--no-fetch", "--no-pull"])
+            .args(extra);
+        cmd
+    };
+    // Prove that the fixture would reject an operation that needs this backend.
+    run(&[])
+        .assert()
+        .failure()
+        .stdout(predicate::str::contains("not found on $PATH"));
+    for mode in ["--remote-only", "--no-worktrees"] {
+        let output = run(&[mode]).assert().success().get_output().clone();
+        let doc: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(doc["errors"], serde_json::json!([]), "{doc}");
+        assert!(wt.exists(), "{mode} must preserve worktrees");
+        assert_eq!(
+            git_branches(&dir).contains(&"feature/done".into()),
+            mode == "--remote-only",
+            "{doc}"
+        );
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
 mod busy_worktrees {
     use super::*;
@@ -54,6 +119,97 @@ mod busy_worktrees {
                 .iter()
                 .any(|flag| flag == "busy")
         })
+    }
+
+    #[test]
+    fn unusual_worktree_paths_keep_busy_guards_locks_and_removal_on_the_exact_path() {
+        for backend in ["--no-worktrunk", "--worktrunk"] {
+            if backend == "--worktrunk"
+                && !StdCommand::new("wt")
+                    .arg("--version")
+                    .output()
+                    .is_ok_and(|out| out.status.success())
+            {
+                continue;
+            }
+            for orphan in [false, true] {
+                let dir = init_repo();
+                configure(&dir);
+                let wt = add_merged_worktree(
+                    &dir,
+                    "feature/weird",
+                    " space \"quote\"\ttab-é\nnewline \n",
+                )
+                // Git reports physical paths on macOS, where /var aliases /private/var.
+                .canonicalize()
+                .unwrap();
+                if orphan {
+                    assert!(
+                        StdCommand::new("git")
+                            .args(["update-ref", "-d", "refs/heads/feature/weird"])
+                            .current_dir(dir.path())
+                            .status()
+                            .unwrap()
+                            .success()
+                    );
+                }
+                let child = sleep_at(&wt);
+                let reason = format!("pid {}\nmultiline\tlock", common::DEAD_PID);
+                assert!(
+                    StdCommand::new("git")
+                        .args(["worktree", "lock", "--reason", &reason])
+                        .arg(&wt)
+                        .current_dir(dir.path())
+                        .status()
+                        .unwrap()
+                        .success()
+                );
+                let doc = cleanup(&dir, &[backend]);
+                assert_eq!(
+                    doc["local"]["worktrees"][0]["path"],
+                    wt.to_str().unwrap(),
+                    "{doc}"
+                );
+                assert_eq!(doc["local"]["worktrees"][0]["status"], "busy", "{doc}");
+                assert!(wt.exists());
+                drop(child);
+                let preview = cleanup(&dir, &[backend, "--dry-run"]);
+                assert_eq!(
+                    preview["local"]["worktrees"][0]["status"], "dry_run",
+                    "{preview}"
+                );
+                assert!(wt.exists());
+                let mut removed = cleanup(&dir, &[backend]);
+                if backend == "--worktrunk"
+                    && removed["local"]["worktrees"][0]["status"] == "failed"
+                {
+                    // Worktrunk 0.83's submodule probe cannot handle this newline path.
+                    // Its refusal must retain the checkout/ref; Git remains an explicit retry.
+                    assert!(
+                        removed["errors"]
+                            .to_string()
+                            .contains("git submodule foreach"),
+                        "{removed}"
+                    );
+                    assert!(wt.exists());
+                    if !orphan {
+                        assert!(git_branches(&dir).contains(&"feature/weird".into()));
+                    }
+                    removed = cleanup(&dir, &["--no-worktrunk"]);
+                }
+                assert_eq!(
+                    removed["local"]["worktrees"][0]["path"],
+                    wt.to_str().unwrap(),
+                    "{removed}"
+                );
+                assert_eq!(
+                    removed["local"]["worktrees"][0]["status"], "removed",
+                    "{removed}"
+                );
+                assert!(!wt.exists());
+                assert!(!git_branches(&dir).contains(&"feature/weird".into()));
+            }
+        }
     }
 
     #[test]
@@ -749,6 +905,90 @@ fn piped_and_redirected_json_stay_compact_even_with_forced_colors() {
             assert_eq!(&bytes, expected);
         }
         expected = Some(bytes);
+    }
+}
+
+#[test]
+fn orphan_protection_follows_recorded_names_while_an_eligible_orphan_is_removed() {
+    let dir = init_repo();
+    configure(&dir);
+    for args in [
+        vec!["config", "--add", "wipe.protected", "protected/*"],
+        vec!["config", "branch.flag-protected.wipe-protected", "true"],
+        vec!["config", "--add", "wipe.ignore", "ignored/*"],
+        vec!["config", "branch.flag-ignored.wipe-ignored", "true"],
+    ] {
+        assert!(
+            StdCommand::new("git")
+                .args(args)
+                .current_dir(dir.path())
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let branches = [
+        "protected/orphan",
+        "flag-protected",
+        "ignored/orphan",
+        "flag-ignored",
+        "eligible",
+    ];
+    let mut paths = Vec::new();
+    for (index, branch) in branches.iter().enumerate() {
+        let path = dir.path().join(format!("checkout-{index}"));
+        // Identical checkouts isolate branch-name policy from content and merge status.
+        assert!(
+            StdCommand::new("git")
+                .args(["worktree", "add", "-b", branch])
+                .arg(&path)
+                .arg("main")
+                .current_dir(dir.path())
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            StdCommand::new("git")
+                .args(["update-ref", "-d", &format!("refs/heads/{branch}")])
+                .current_dir(dir.path())
+                .status()
+                .unwrap()
+                .success()
+        );
+        paths.push(path);
+    }
+    let output = Command::new(assert_cmd::cargo::cargo_bin!("git-wipe"))
+        .current_dir(dir.path())
+        .args([
+            "--json",
+            "--force",
+            "--no-fetch",
+            "--no-pull",
+            "--local-only",
+            "--no-worktrunk",
+        ])
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    let doc: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(doc["errors"], serde_json::json!([]), "{doc}");
+    assert_eq!(
+        doc["local"]["worktrees"].as_array().unwrap().len(),
+        1,
+        "{doc}"
+    );
+    assert_eq!(doc["local"]["worktrees"][0]["branch"], "eligible", "{doc}");
+    assert_eq!(doc["local"]["worktrees"][0]["status"], "removed", "{doc}");
+    for (branch, path) in branches.iter().zip(paths) {
+        assert_eq!(path.exists(), *branch != "eligible", "{branch}: {doc}");
+        if *branch != "eligible" {
+            assert_eq!(
+                std::fs::read_to_string(path.join("README.md")).unwrap(),
+                "# test"
+            );
+        }
     }
 }
 
@@ -2917,6 +3157,305 @@ fn config_set_minsize_roundtrips() {
         .success()
         .stderr(predicate::str::contains("min size"))
         .stderr(predicate::str::contains("100M"));
+}
+
+#[test]
+fn pull_fetches_only_eligible_upstreams_in_every_checkout_location() {
+    for location in ["current", "linked", "unchecked"] {
+        for no_fetch in [false, true] {
+            for ignore in ["sibling", "upstream", "mapped-local-flag"] {
+                let (dir, work, bare) = init_repo_with_remote();
+                let git = |root: &std::path::Path, args: &[&str]| {
+                    let out = StdCommand::new("git")
+                        .args(args)
+                        .current_dir(root)
+                        .output()
+                        .unwrap();
+                    assert!(
+                        out.status.success(),
+                        "{args:?}: {}",
+                        String::from_utf8_lossy(&out.stderr)
+                    );
+                };
+                git(&work, &["branch", "target"]);
+                git(&work, &["config", "wipe.protected", "target"]);
+                git(
+                    &work,
+                    &["branch", "--set-upstream-to=origin/main", "target"],
+                );
+                git(&bare, &["branch", "ignored-sibling", "main"]);
+                git(&work, &["fetch", "origin"]);
+                if ignore == "mapped-local-flag" {
+                    git(&work, &["branch", "local-alias"]);
+                    git(
+                        &work,
+                        &["branch", "--set-upstream-to=origin/main", "local-alias"],
+                    );
+                    git(
+                        &work,
+                        &["config", "branch.local-alias.wipe-ignored", "true"],
+                    );
+                } else {
+                    let pattern = if ignore == "sibling" {
+                        "ignored-*"
+                    } else {
+                        "main"
+                    };
+                    git(&work, &["config", "wipe.ignore", pattern]);
+                }
+                let linked = dir.path().join("linked");
+                match location {
+                    "current" => git(&work, &["checkout", "target"]),
+                    "linked" => git(
+                        &work,
+                        &["worktree", "add", linked.to_str().unwrap(), "target"],
+                    ),
+                    _ => {}
+                }
+                let before = git_rev_parse(&work, "target");
+                let sibling_before = git_rev_parse(&work, "origin/ignored-sibling");
+                advance_remote_branch(&bare, dir.path());
+                let advanced = git_rev_parse(&bare, "main");
+                git(
+                    &bare,
+                    &["update-ref", "refs/heads/ignored-sibling", &advanced],
+                );
+                let mut command = Command::cargo_bin("git-wipe").unwrap();
+                command.current_dir(&work).args([
+                    "-y",
+                    "--json",
+                    "--remote-only",
+                    "--no-worktrunk",
+                ]);
+                if no_fetch {
+                    command.arg("--no-fetch");
+                }
+                let out = command.assert().success().get_output().clone();
+                let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+                let expected = if ignore == "sibling" {
+                    &advanced
+                } else {
+                    &before
+                };
+                assert_eq!(
+                    &git_rev_parse(&work, "target"),
+                    expected,
+                    "{location} {no_fetch} {ignore}: {doc}"
+                );
+                if ignore == "sibling" {
+                    assert_eq!(
+                        git_rev_parse(&work, "origin/ignored-sibling"),
+                        sibling_before
+                    );
+                    assert_eq!(doc["pull"]["branches"][0]["status"], "updated");
+                } else {
+                    assert_eq!(git_rev_parse(&work, "origin/main"), before);
+                    assert!(doc["pull"]["branches"].as_array().unwrap().is_empty());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn pull_refuses_divergence_in_every_checkout_location() {
+    for location in ["current", "linked", "unchecked"] {
+        let (dir, work, bare) = init_repo_with_remote();
+        let git = |args: &[&str]| {
+            let out = StdCommand::new("git")
+                .args(args)
+                .current_dir(&work)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&["checkout", "-b", "target"]);
+        git(&["config", "wipe.protected", "target"]);
+        git(&["branch", "--set-upstream-to=origin/main", "target"]);
+        git(&["commit", "--allow-empty", "-m", "local divergence"]);
+        let before = git_rev_parse(&work, "target");
+        advance_remote_branch(&bare, dir.path());
+        if location != "current" {
+            git(&["checkout", "main"]);
+        }
+        let linked = dir.path().join("linked");
+        if location == "linked" {
+            git(&["worktree", "add", linked.to_str().unwrap(), "target"]);
+        }
+        let out = Command::cargo_bin("git-wipe")
+            .unwrap()
+            .current_dir(&work)
+            .args([
+                "-y",
+                "--json",
+                "--no-fetch",
+                "--remote-only",
+                "--no-worktrunk",
+            ])
+            .output()
+            .unwrap();
+        let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(doc["pull"]["branches"][0]["status"], "failed", "{doc}");
+        assert_eq!(git_rev_parse(&work, "target"), before);
+    }
+}
+
+#[test]
+// APFS rejects invalid UTF-8 filenames; the stale-metadata case below covers its preflight.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn non_utf8_worktree_paths_fail_before_fetch_unlock_or_any_deletion() {
+    assert_non_utf8_worktree_preflight(false);
+}
+
+#[test]
+#[cfg(unix)]
+fn non_utf8_worktree_metadata_fails_before_fetch_unlock_or_any_deletion() {
+    assert_non_utf8_worktree_preflight(true);
+}
+
+#[cfg(unix)]
+fn assert_non_utf8_worktree_preflight(stale_metadata: bool) {
+    use std::os::unix::ffi::OsStrExt;
+    let (dir, work, bare) = init_repo_with_remote();
+    let invalid = dir
+        .path()
+        .join(std::ffi::OsStr::from_bytes(b"invalid-\xff"));
+    let wt = if stale_metadata {
+        dir.path().join("valid")
+    } else {
+        invalid.clone()
+    };
+    for (args, path) in [
+        (vec!["worktree", "add", "-b", "feature/invalid"], Some(&wt)),
+        (
+            vec!["worktree", "lock", "--reason", "pid 4294967295"],
+            Some(&wt),
+        ),
+        (vec!["branch", "also-merged"], None),
+    ] {
+        let mut cmd = StdCommand::new("git");
+        cmd.args(args).current_dir(&work);
+        if let Some(path) = path {
+            cmd.arg(path);
+        }
+        let out = cmd.output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    if stale_metadata {
+        // A stale inventory entry can contain arbitrary bytes even on APFS.
+        // Keep a real locked checkout to verify that preflight preserves it too.
+        let link = std::fs::read_to_string(wt.join(".git")).unwrap();
+        let admin = std::path::Path::new(link.trim().strip_prefix("gitdir: ").unwrap());
+        let mut record = invalid.join(".git").as_os_str().as_bytes().to_vec();
+        record.push(b'\n');
+        std::fs::write(admin.join("gitdir"), record).unwrap();
+    }
+    let before = git_rev_parse(&work, "origin/main");
+    advance_remote_branch(&bare, dir.path());
+    for backend in ["--no-worktrunk", "--worktrunk"] {
+        if backend == "--worktrunk"
+            && !StdCommand::new("wt")
+                .arg("--version")
+                .output()
+                .is_ok_and(|out| out.status.success())
+        {
+            continue;
+        }
+        let out = Command::cargo_bin("git-wipe")
+            .unwrap()
+            .current_dir(&work)
+            .args(["-y", "--force", "--json", backend])
+            .assert()
+            .failure()
+            .get_output()
+            .clone();
+        let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let text = doc.to_string();
+        assert!(
+            text.contains("not valid UTF-8") && text.contains("git worktree move"),
+            "{doc}"
+        );
+        assert_eq!(git_rev_parse(&work, "origin/main"), before);
+        assert_eq!(git_rev_parse(&work, "also-merged"), before);
+        assert_eq!(git_rev_parse(&work, "feature/invalid"), before);
+        assert!(wt.exists());
+        let inventory = StdCommand::new("git")
+            .args(["worktree", "list", "--porcelain", "-z"])
+            .current_dir(&work)
+            .output()
+            .unwrap();
+        assert!(
+            inventory
+                .stdout
+                .windows(b"locked pid 4294967295\0".len())
+                .any(|part| part == b"locked pid 4294967295\0")
+        );
+    }
+}
+
+#[test]
+fn forced_git_colors_and_symbolic_aliases_do_not_change_quick_branch_discovery() {
+    let (_dir, work, _bare) = init_repo_with_remote();
+    let git = |args: &[&str]| {
+        let out = StdCommand::new("git")
+            .args(args)
+            .current_dir(&work)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["branch", "merged"]);
+    git(&["push", "origin", "merged"]);
+    let scan = || {
+        let out = Command::cargo_bin("git-wipe")
+            .unwrap()
+            .current_dir(&work)
+            .args([
+                "-y",
+                "--json",
+                "--dry-run",
+                "--no-fetch",
+                "--no-pull",
+                "--effort",
+                "1",
+                "--no-worktrunk",
+            ])
+            .assert()
+            .success()
+            .get_output()
+            .clone();
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    let before = scan();
+    git(&["config", "color.ui", "always"]);
+    git(&["config", "color.branch", "always"]);
+    git(&[
+        "symbolic-ref",
+        "refs/heads/local-alias",
+        "refs/heads/merged",
+    ]);
+    git(&[
+        "symbolic-ref",
+        "refs/remotes/origin/remote-alias",
+        "refs/remotes/origin/merged",
+    ]);
+    let after = scan();
+    assert_eq!(before["local"]["merged"], serde_json::json!(["merged"]));
+    assert_eq!(after["local"]["merged"], before["local"]["merged"]);
+    assert_eq!(after["remotes"], before["remotes"]);
+    assert!(after["remotes"].to_string().contains("merged"));
 }
 
 #[test]

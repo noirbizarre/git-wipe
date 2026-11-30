@@ -19,7 +19,7 @@ use crate::message::Message;
 use crate::parallel;
 
 /// Build a `GlobSet` from a list of glob patterns.
-fn build_matcher(patterns: &[String]) -> Result<GlobSet> {
+pub(crate) fn build_matcher(patterns: &[String]) -> Result<GlobSet> {
     let mut builder = GlobSetBuilder::new();
     for pattern in patterns {
         builder.add(Glob::new(pattern)?);
@@ -98,7 +98,7 @@ pub fn resolve_merge_targets(git: &Git, filter: &Filter) -> Result<Vec<String>> 
 /// scan cheap enough to run on every invocation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum Effort {
-    /// Ancestor merges only (`git branch --merged`). Fastest.
+    /// Ancestor merges only (commit reachability). Fastest.
     Quick = 1,
     /// Adds the cheap content-equality strategies: `git cherry`, identical
     /// tree SHA and empty three-dot diff.
@@ -172,6 +172,8 @@ impl serde::Serialize for Effort {
 /// scan (and its spinner) has finished.
 #[derive(Debug, Default)]
 pub struct Merged {
+    /// Local identities captured before any merge or forge probe.
+    pub expected_tips: HashMap<String, String>,
     /// Cleanup candidates: Git-merged branches or matching finished requests.
     pub candidates: Vec<String>,
     /// The subset of `candidates` settled by the forge, whose pull/merge
@@ -308,8 +310,8 @@ fn run_strategies(
     // by the later ones via `seen`.
     type Strategy = fn(&Git, &str, &str) -> Result<bool>;
 
-    // The `git branch --merged` pass run by the callers is Effort::Quick on its
-    // own. The strategies below are enabled progressively:
+    // The callers' ancestor pass is Effort::Quick on its own.
+    // The strategies below are enabled progressively:
     //
     // Effort::Standard (default) adds the cheap content-equality checks:
     // - `cherry_merged`: rebase merge detection via `git cherry`.
@@ -410,40 +412,52 @@ pub fn find_merged_local(
     let targets = resolve_merge_targets(git, filter)?;
 
     let mut seen: HashSet<String> = HashSet::new();
-    let mut found = Merged::default();
+    let mut found = Merged {
+        expected_tips: git.ref_tips("refs/heads/")?,
+        ..Merged::default()
+    };
 
     // Ignored branches never enter any of the content-based passes below.
     let pool: Vec<Candidate> = git
         .local_branches()?
         .into_iter()
         .filter(|b| *b != current && !filter.is_excluded(b))
-        .map(|b| (b.clone(), b))
+        // Immutable commits prevent a moving ref from mixing evidence across tips.
+        .filter_map(|b| Some((b.clone(), found.expected_tips.get(&b)?.clone())))
         .collect();
 
     if let Some(forge) = forge {
-        match git.ref_tips("refs/heads/") {
-            Ok(tips) => forge_pass(
-                forge,
-                forge.remotes(),
-                &pool_tips(&pool, &tips),
-                &pool,
-                &mut seen,
-                &mut found,
-            ),
-            Err(e) => found
-                .warnings
-                .push(format!("Forge merge detection skipped: {e}.").into()),
-        }
+        forge_pass(
+            forge,
+            forge.remotes(),
+            &pool_tips(&pool, &found.expected_tips),
+            &pool,
+            &mut seen,
+            &mut found,
+        );
     }
 
+    let mut ancestor_warning = false;
     for target in &targets {
-        let merged = git.merged_branches(target)?;
-        for branch in merged {
-            if branch == current || filter.is_excluded(&branch) {
+        for (branch, tip) in &pool {
+            let merged = match git.is_ancestor(tip, target) {
+                Ok(merged) => merged,
+                Err(error) => {
+                    // A broken ref must not hide unrelated candidates or flood warnings.
+                    if !ancestor_warning {
+                        found
+                            .warnings
+                            .push(format!("Merge detection partially failed: {error}").into());
+                        ancestor_warning = true;
+                    }
+                    false
+                }
+            };
+            if !merged {
                 continue;
             }
             if seen.insert(branch.clone()) {
-                found.candidates.push(branch);
+                found.candidates.push(branch.clone());
             }
         }
     }
@@ -463,9 +477,10 @@ pub fn find_merged_local(
 ///
 /// Because the signal is weaker (an upstream can also vanish because someone
 /// deleted an *unmerged* remote branch), these branches are reported as their
-/// own category and are not pre-selected for deletion. Callers must also ensure
-/// remote-tracking refs were refreshed with `git fetch --prune` beforehand,
-/// otherwise the result is meaningless.
+/// own category. Interactive cleanup preselects them under the same forge and
+/// dirtiness rules as merged branches; unattended cleanup additionally requires
+/// `--delete-gone`. Callers must also ensure remote-tracking refs were refreshed
+/// with `git fetch --prune` beforehand, otherwise the result may be stale.
 ///
 /// Protected and ignored branches, the current branch, and anything already
 /// reported by [`find_merged_local`] (passed as `merged`) are excluded.
@@ -1812,7 +1827,7 @@ mod tests {
         );
         assert_eq!(
             merged.warnings.len(),
-            3,
+            4,
             "one warning per failing strategy, not per branch, got {:?}",
             merged.warnings
         );
@@ -2232,6 +2247,49 @@ mod tests {
         // Without a forge nobody answered.
         let found = find_merged_local(&git, &filter, Effort::Quick, TEST_JOBS, None)?;
         assert!(!found.forge_answered);
+        Ok(())
+    }
+
+    #[test]
+    fn local_analysis_uses_the_tip_from_before_the_forge_executes() -> Result<()> {
+        struct MovingForge<'a> {
+            path: &'a std::path::Path,
+            remotes: Vec<String>,
+        }
+        impl ForgeSource for MovingForge<'_> {
+            fn remotes(&self) -> &[String] {
+                &self.remotes
+            }
+            fn finished_requests(&self, _: &str, _: &HashMap<String, String>) -> ForgeOutcome {
+                // Moving an unmerged branch onto main must not make its old tip look merged.
+                crate::test_helpers::git_in(
+                    self.path,
+                    &["update-ref", "refs/heads/feature/wip", "main"],
+                )
+                .unwrap();
+                ForgeOutcome::Resolved(HashMap::new())
+            }
+        }
+        let (dir, git) = crate::test_helpers::init_repo_with_branches()?;
+        let before = git.ref_tips("refs/heads/")?;
+        let forge = MovingForge {
+            path: dir.path(),
+            remotes: vec!["origin".into()],
+        };
+        let found = find_merged_local(
+            &git,
+            &filter_for(&git, &protected_main())?,
+            Effort::Thorough,
+            TEST_JOBS,
+            Some(&forge),
+        )?;
+        assert!(!found.candidates.contains(&"feature/wip".into()));
+        assert_eq!(found.expected_tips, before);
+        assert_ne!(
+            git.ref_tips("refs/heads/")?["feature/wip"],
+            before["feature/wip"]
+        );
+        drop(dir);
         Ok(())
     }
 

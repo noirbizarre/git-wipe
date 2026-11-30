@@ -434,7 +434,7 @@ fn handle_config_command(
 
         ConfigAction::Set { key, value } => {
             let full_key = config::normalize_key(&key)?;
-            config::validate_key_value(&full_key, &value)
+            let value = config::normalize_value(&full_key, &value)
                 .with_context(|| format!("invalid value for {full_key}"))?;
             git.config_set_scoped(&full_key, &value, write_scope)?;
             ui.success(&format!("Set {key} = {value}"));
@@ -443,7 +443,7 @@ fn handle_config_command(
 
         ConfigAction::Add { key, value } => {
             let key = config::normalize_key(&key)?;
-            config::validate_key_value(&key, &value)
+            let value = config::normalize_value(&key, &value)
                 .with_context(|| format!("invalid value for {key}"))?;
             git.config_add_scoped(&key, &value, write_scope)?;
             ui.success(&format!("Added {key} = {value}"));
@@ -609,7 +609,12 @@ fn handle_clean(git: &git::Git, ui: &ui::Ui, cli: &Cli) -> Result<()> {
         config::load_or_setup(git, ui)?
     };
 
-    let use_worktrunk = resolve_worktrunk(git, ui, cli, &cfg)?;
+    // An unavailable backend must not block modes that cannot remove worktrees.
+    let use_worktrunk = if cli.remote_only || cli.no_worktrees {
+        false
+    } else {
+        resolve_worktrunk(git, ui, cli, &cfg)?
+    };
     let effort = resolve_effort(cli, &cfg)?;
     let min_age = resolve_min_age(cli, &cfg);
     let min_size = resolve_min_size(cli, &cfg);
