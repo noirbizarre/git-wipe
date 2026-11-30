@@ -477,9 +477,10 @@ pub fn find_merged_local(
 ///
 /// Because the signal is weaker (an upstream can also vanish because someone
 /// deleted an *unmerged* remote branch), these branches are reported as their
-/// own category and are not pre-selected for deletion. Callers must also ensure
-/// remote-tracking refs were refreshed with `git fetch --prune` beforehand,
-/// otherwise the result is meaningless.
+/// own category. Interactive cleanup preselects them under the same forge and
+/// dirtiness rules as merged branches; unattended cleanup additionally requires
+/// `--delete-gone`. Callers must also ensure remote-tracking refs were refreshed
+/// with `git fetch --prune` beforehand, otherwise the result may be stale.
 ///
 /// Protected and ignored branches, the current branch, and anything already
 /// reported by [`find_merged_local`] (passed as `merged`) are excluded.
