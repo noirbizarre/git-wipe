@@ -1434,10 +1434,11 @@ fn deletion_remotes(
 
 /// Why git-wipe must leave a worktree alone.
 ///
-/// Guarded worktrees are reported and then excluded from every subsequent
-/// step: the multiselect, the dirty/unmerged scan and the removal loops. The
-/// enum exists so those four sites share one decision instead of each
-/// re-deriving it.
+/// Guarded worktrees are reported and skipped by the dirty/unmerged scan and
+/// removal loops. Their branches remain visible in the multiselect, but neither
+/// the guarded worktree nor its branch can be removed. Guarded orphans are
+/// omitted from selection. Sharing this decision keeps visibility from being
+/// mistaken for removal eligibility.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WorktreeGuard<'a> {
     /// A process still uses this checkout; PID/comm make the skip actionable.
