@@ -309,8 +309,10 @@ For example, a closed request can appear as
 in `local.branches`, with `"feature/abandoned"` in `local.pr_closed`.
 
 Item statuses are `updated`, `deleted`, `removed`, `skipped`, `locked`, `busy`,
-`too_young`, `too_small`, `failed` or `dry_run`. A fatal error still yields a
-document (with `status: "error"`) and a non-zero exit code. Worktree entries
+`too_young`, `too_small`, `failed` or `dry_run`. After arguments are successfully
+parsed, a fatal error still yields a document (with `status: "error"`) and a
+non-zero exit code. Argument-parsing errors use the CLI's text diagnostics instead.
+Worktree entries
 also carry `size_kb` (kibibytes), present only when sizing was requested.
 
 Each entry in `local.worktrees` also carries an optional `stale_lock` field
