@@ -3065,6 +3065,63 @@ fn pull_refuses_divergence_in_every_checkout_location() {
 }
 
 #[test]
+fn forced_git_colors_and_symbolic_aliases_do_not_change_quick_branch_discovery() {
+    let (_dir, work, _bare) = init_repo_with_remote();
+    let git = |args: &[&str]| {
+        let out = StdCommand::new("git")
+            .args(args)
+            .current_dir(&work)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["branch", "merged"]);
+    git(&["push", "origin", "merged"]);
+    let scan = || {
+        let out = Command::cargo_bin("git-wipe")
+            .unwrap()
+            .current_dir(&work)
+            .args([
+                "-y",
+                "--json",
+                "--dry-run",
+                "--no-fetch",
+                "--no-pull",
+                "--effort",
+                "1",
+                "--no-worktrunk",
+            ])
+            .assert()
+            .success()
+            .get_output()
+            .clone();
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    let before = scan();
+    git(&["config", "color.ui", "always"]);
+    git(&["config", "color.branch", "always"]);
+    git(&[
+        "symbolic-ref",
+        "refs/heads/local-alias",
+        "refs/heads/merged",
+    ]);
+    git(&[
+        "symbolic-ref",
+        "refs/remotes/origin/remote-alias",
+        "refs/remotes/origin/merged",
+    ]);
+    let after = scan();
+    assert_eq!(before["local"]["merged"], serde_json::json!(["merged"]));
+    assert_eq!(after["local"]["merged"], before["local"]["merged"]);
+    assert_eq!(after["remotes"], before["remotes"]);
+    assert!(after["remotes"].to_string().contains("merged"));
+}
+
+#[test]
 fn pull_updates_current_branch() {
     let (dir, work_path, bare_path) = init_repo_with_remote();
 

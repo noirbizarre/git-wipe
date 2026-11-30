@@ -704,13 +704,24 @@ impl Git {
     /// Return local branches that have been merged into `target`.
     #[cfg(test)]
     pub fn merged_branches(&self, target: &str) -> Result<Vec<String>> {
-        let out = self.run(&["branch", "--merged", target])?;
+        let out = self.run(&[
+            "branch",
+            "--no-color",
+            "--merged",
+            target,
+            "--format=%(if)%(symref)%(then)%(else)%(HEAD) %(refname:short)%(end)",
+        ])?;
         Ok(parse_branch_list(&out))
     }
 
     /// Return all local branch names.
     pub fn local_branches(&self) -> Result<Vec<String>> {
-        let out = self.run(&["branch", "--format=%(refname:short)"])?;
+        // Display colors and symbolic aliases must never become candidate branch names.
+        let out = self.run(&[
+            "branch",
+            "--no-color",
+            "--format=%(if)%(symref)%(then)%(else)%(refname:short)%(end)",
+        ])?;
         Ok(out
             .lines()
             .filter(|l| !l.is_empty())
@@ -760,7 +771,14 @@ impl Git {
 
     /// Return remote-tracking branches merged into `target` for the given remote.
     pub fn merged_remote_branches(&self, target: &str, remote: &str) -> Result<Vec<String>> {
-        let out = self.run(&["branch", "-r", "--merged", target])?;
+        let out = self.run(&[
+            "branch",
+            "--no-color",
+            "-r",
+            "--merged",
+            target,
+            "--format=%(if)%(symref)%(then)%(else)%(refname:short)%(end)",
+        ])?;
         Ok(parse_remote_branch_list(&out, remote))
     }
 
@@ -770,7 +788,13 @@ impl Git {
     /// The `origin/HEAD -> origin/main` symref line is skipped, so the result
     /// only contains branches that can meaningfully be compared or deleted.
     pub fn remote_branches(&self, remote: &str) -> Result<Vec<String>> {
-        let out = self.run(&["branch", "-r", "--format=%(refname:short)"])?;
+        // Explicit symref filtering also excludes aliases with names other than HEAD.
+        let out = self.run(&[
+            "branch",
+            "--no-color",
+            "-r",
+            "--format=%(if)%(symref)%(then)%(else)%(refname:short)%(end)",
+        ])?;
         Ok(parse_remote_branch_list(&out, remote))
     }
 
