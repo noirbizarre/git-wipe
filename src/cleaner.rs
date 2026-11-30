@@ -192,6 +192,8 @@ fn dirty_branches(
 pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result<Report> {
     // Reject invalid deletion overrides before any fetch, pull or local mutation.
     let deletion_remotes = deletion_remotes(git, config, opts)?;
+    // Fail before fetch/prune, pull, unlocking or deletion if paths cannot be represented safely.
+    git.worktree_list()?;
     let mut report = Report::new(opts.dry_run, opts.effort, opts.min_age, opts.jobs.max(1));
     report.forge = opts.forge;
 

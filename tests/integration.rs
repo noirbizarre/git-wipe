@@ -57,6 +57,94 @@ mod busy_worktrees {
     }
 
     #[test]
+    fn unusual_worktree_paths_keep_busy_guards_locks_and_removal_on_the_exact_path() {
+        for backend in ["--no-worktrunk", "--worktrunk"] {
+            if backend == "--worktrunk"
+                && !StdCommand::new("wt")
+                    .arg("--version")
+                    .output()
+                    .is_ok_and(|out| out.status.success())
+            {
+                continue;
+            }
+            for orphan in [false, true] {
+                let dir = init_repo();
+                configure(&dir);
+                let wt = add_merged_worktree(
+                    &dir,
+                    "feature/weird",
+                    " space \"quote\"\ttab-é\nnewline \n",
+                );
+                if orphan {
+                    assert!(
+                        StdCommand::new("git")
+                            .args(["update-ref", "-d", "refs/heads/feature/weird"])
+                            .current_dir(dir.path())
+                            .status()
+                            .unwrap()
+                            .success()
+                    );
+                }
+                let child = sleep_at(&wt);
+                let reason = format!("pid {}\nmultiline\tlock", common::DEAD_PID);
+                assert!(
+                    StdCommand::new("git")
+                        .args(["worktree", "lock", "--reason", &reason])
+                        .arg(&wt)
+                        .current_dir(dir.path())
+                        .status()
+                        .unwrap()
+                        .success()
+                );
+                let doc = cleanup(&dir, &[backend]);
+                assert_eq!(
+                    doc["local"]["worktrees"][0]["path"],
+                    wt.to_str().unwrap(),
+                    "{doc}"
+                );
+                assert_eq!(doc["local"]["worktrees"][0]["status"], "busy", "{doc}");
+                assert!(wt.exists());
+                drop(child);
+                let preview = cleanup(&dir, &[backend, "--dry-run"]);
+                assert_eq!(
+                    preview["local"]["worktrees"][0]["status"], "dry_run",
+                    "{preview}"
+                );
+                assert!(wt.exists());
+                let mut removed = cleanup(&dir, &[backend]);
+                if backend == "--worktrunk"
+                    && removed["local"]["worktrees"][0]["status"] == "failed"
+                {
+                    // Worktrunk 0.83's submodule probe cannot handle this newline path.
+                    // Its refusal must retain the checkout/ref; Git remains an explicit retry.
+                    assert!(
+                        removed["errors"]
+                            .to_string()
+                            .contains("git submodule foreach"),
+                        "{removed}"
+                    );
+                    assert!(wt.exists());
+                    if !orphan {
+                        assert!(git_branches(&dir).contains(&"feature/weird".into()));
+                    }
+                    removed = cleanup(&dir, &["--no-worktrunk"]);
+                }
+                assert_eq!(
+                    removed["local"]["worktrees"][0]["path"],
+                    wt.to_str().unwrap(),
+                    "{removed}"
+                );
+                assert_eq!(
+                    removed["local"]["worktrees"][0]["status"], "removed",
+                    "{removed}"
+                );
+                assert!(!wt.exists());
+                assert!(!git_branches(&dir).contains(&"feature/weird".into()));
+            }
+        }
+    }
+
+    #[test]
     fn busy_worktrees_survive_yes_json_and_dry_run_until_explicit_force() {
         for backend in ["--no-worktrunk", "--worktrunk"] {
             if backend == "--worktrunk"
@@ -3061,6 +3149,77 @@ fn pull_refuses_divergence_in_every_checkout_location() {
         let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(doc["pull"]["branches"][0]["status"], "failed", "{doc}");
         assert_eq!(git_rev_parse(&work, "target"), before);
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn non_utf8_worktree_paths_fail_before_fetch_unlock_or_any_deletion() {
+    use std::os::unix::ffi::OsStrExt;
+    let (dir, work, bare) = init_repo_with_remote();
+    let wt = dir
+        .path()
+        .join(std::ffi::OsStr::from_bytes(b"invalid-\xff"));
+    for (args, path) in [
+        (vec!["worktree", "add", "-b", "feature/invalid"], Some(&wt)),
+        (
+            vec!["worktree", "lock", "--reason", "pid 4294967295"],
+            Some(&wt),
+        ),
+        (vec!["branch", "also-merged"], None),
+    ] {
+        let mut cmd = StdCommand::new("git");
+        cmd.args(args).current_dir(&work);
+        if let Some(path) = path {
+            cmd.arg(path);
+        }
+        let out = cmd.output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let before = git_rev_parse(&work, "origin/main");
+    advance_remote_branch(&bare, dir.path());
+    for backend in ["--no-worktrunk", "--worktrunk"] {
+        if backend == "--worktrunk"
+            && !StdCommand::new("wt")
+                .arg("--version")
+                .output()
+                .is_ok_and(|out| out.status.success())
+        {
+            continue;
+        }
+        let out = Command::cargo_bin("git-wipe")
+            .unwrap()
+            .current_dir(&work)
+            .args(["-y", "--force", "--json", backend])
+            .assert()
+            .failure()
+            .get_output()
+            .clone();
+        let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        let text = doc.to_string();
+        assert!(
+            text.contains("not valid UTF-8") && text.contains("git worktree move"),
+            "{doc}"
+        );
+        assert_eq!(git_rev_parse(&work, "origin/main"), before);
+        assert_eq!(git_rev_parse(&work, "also-merged"), before);
+        assert_eq!(git_rev_parse(&work, "feature/invalid"), before);
+        assert!(wt.exists());
+        let inventory = StdCommand::new("git")
+            .args(["worktree", "list", "--porcelain", "-z"])
+            .current_dir(&work)
+            .output()
+            .unwrap();
+        assert!(
+            inventory
+                .stdout
+                .windows(b"locked pid 4294967295\0".len())
+                .any(|part| part == b"locked pid 4294967295\0")
+        );
     }
 }
 
