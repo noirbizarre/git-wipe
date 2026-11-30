@@ -816,7 +816,8 @@ mise run format         # Format code
 mise run format:check   # Check formatting without rewriting files
 mise run check          # Run all non-modifying checks
 mise run cover          # Generate lcov coverage report
-mise run changelog      # Preview the next version and changelog
+mise run changelog      # Preview the changelog for unreleased commits
+mise run release        # Preview the next release version
 mise run ship:validate  # Validate the gh-ship release setup (needs gh + the gh-ship extension)
 mise run man            # Collect the generated man pages and completions
 mise run setup          # Install the binary, man pages and zsh completions locally
