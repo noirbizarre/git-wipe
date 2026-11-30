@@ -1354,6 +1354,124 @@ fn setup_preserves_editable_defaults_and_accepts_empty_patterns() {
 }
 
 #[test]
+fn setup_worktrunk_defaults_match_effective_behavior_and_keep_inheritance_live() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let bin = tempfile::tempdir().unwrap();
+    let executable = bin.path().join("wt");
+    // A deterministic backend makes the post-setup runtime choice observable without a WT install.
+    std::fs::write(
+        &executable,
+        r#"#!/bin/sh
+set -eu
+if [ "$1" = --version ]; then echo 'wt fixture'; exit 0; fi
+[ "$1" = remove ] || exit 91
+if [ "$2" = --help ]; then echo '--no-delete-branch'; exit 0; fi
+case " $* " in *' --no-delete-branch '*) ;; *) exit 92;; esac
+echo called > wt-used
+git worktree remove linked
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for (configured, section, explicit, default) in [
+        (false, false, None, false),
+        (false, true, None, true),
+        (true, false, None, false),
+        (true, true, None, true),
+        (true, true, Some(false), false),
+        (true, false, Some(true), true),
+    ] {
+        for change in [false, true] {
+            let dir = init_repo();
+            let source = dir.path().join("global.config");
+            let mut content = String::new();
+            if configured {
+                content.push_str("[wipe]\nprotected = main\n");
+            }
+            if let Some(value) = explicit {
+                content.push_str(&format!("worktrunk = {value}\n"));
+            }
+            if section {
+                content.push_str("[worktrunk]\nfixture = true\n");
+            }
+            std::fs::write(&source, &content).unwrap();
+            let environment = [("GIT_CONFIG_GLOBAL", source.as_path())];
+            let mut session = Session::start_configured(
+                &dir,
+                &["setup", "--no-color"],
+                30,
+                140,
+                Some(bin.path()),
+                &environment,
+            );
+            session.expect("Which branches should be protected from deletion?");
+            session.send(b"\r");
+            session.expect("Additional patterns to protect");
+            session.send(b"\r");
+            session.expect("Branch patterns to ignore entirely");
+            session.send(b"\r");
+            session.expect("Worktrunk detected:");
+            if change {
+                // Confirm's left/right buttons select Yes/No independently of the default.
+                session.send(if default { b"\x1b[C\r" } else { b"\x1b[D\r" });
+            } else {
+                session.send(b"\r");
+            }
+            session.finish(true);
+            let expected = if change { Some(!default) } else { explicit };
+            let local = git(&dir, &["config", "--local", "--no-includes", "--list"]);
+            if change {
+                assert!(
+                    local.contains(&format!("wipe.worktrunk={}", !default)),
+                    "{local}"
+                );
+            } else {
+                assert!(!local.contains("wipe.worktrunk="), "{local}");
+            }
+            let mut command = std::process::Command::new(assert_cmd::cargo::cargo_bin!("git-wipe"));
+            let output = command
+                .current_dir(dir.path())
+                .env("GIT_CONFIG_GLOBAL", &source)
+                .args(["config", "list", "--json"])
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            let config: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(config["worktrunk"], serde_json::json!(expected));
+            assert_eq!(std::fs::read_to_string(&source).unwrap(), content);
+            // Exercise resolve_worktrunk through actual cleanup, not a duplicate of its formula.
+            git(&dir, &["branch", "topic"]);
+            git(&dir, &["worktree", "add", "linked", "topic"]);
+            let paths = std::iter::once(bin.path().to_path_buf())
+                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap()))
+                .collect::<Vec<_>>();
+            let output = std::process::Command::new(assert_cmd::cargo::cargo_bin!("git-wipe"))
+                .current_dir(dir.path())
+                .env("GIT_CONFIG_GLOBAL", &source)
+                .env("PATH", std::env::join_paths(paths).unwrap())
+                .args([
+                    "--yes",
+                    "--local-only",
+                    "--no-fetch",
+                    "--no-pull",
+                    "--no-check-busy",
+                    "--json",
+                ])
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert_eq!(
+                dir.path().join("wt-used").exists(),
+                if change { !default } else { default }
+            );
+            assert!(!dir.path().join("linked").exists());
+            assert!(git(&dir, &["branch", "--list", "topic"]).is_empty());
+        }
+    }
+}
+
+#[test]
 fn setup_confirmation_buttons_support_arrow_navigation() {
     let dir = init_repo();
     configure(&dir);

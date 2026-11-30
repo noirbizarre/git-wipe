@@ -597,10 +597,16 @@ impl Config {
 
         // ── Worktrunk integration ────────────────────────────────────
         let worktrunk = if crate::git::worktrunk_available() {
-            let default = existing.as_ref().and_then(|c| c.worktrunk).unwrap_or(true);
+            let current = existing.as_ref().and_then(|c| c.worktrunk);
+            // Match resolve_worktrunk's configuration/auto-detection priority so accepting
+            // the displayed default cannot silently select a different runtime backend.
+            let default = match current {
+                Some(value) => value,
+                None => git.worktrunk_config_exists()?,
+            };
             let use_wt = ui.confirm(WORKTRUNK_PROMPT, default)?;
-            if use_wt == default && existing.is_some() {
-                existing.as_ref().and_then(|c| c.worktrunk)
+            if use_wt == default {
+                current
             } else {
                 Some(use_wt)
             }
