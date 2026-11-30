@@ -75,7 +75,9 @@ fn invalid_glob_edits_fail_before_mutating_either_scope() {
             };
             let before = std::fs::read(&source).unwrap();
             for action in ["set", "add"] {
-                for pattern in ["[", "{main,release", "trailing\\"] {
+                // A trailing backslash is a valid separator on Windows; these
+                // syntax errors must be rejected by globset on every platform.
+                for pattern in ["[", "{main,release", "[z-a]"] {
                     let mut args = vec!["config", action, key, pattern];
                     if global {
                         args.push("--global");
