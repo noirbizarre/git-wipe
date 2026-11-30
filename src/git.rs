@@ -34,6 +34,17 @@ pub struct MalformedWorktreeInventory {
     reason: &'static str,
 }
 
+/// Unreadable administrative state must never look like an idle worktree.
+#[derive(Debug, thiserror::Error, miette::Diagnostic)]
+#[error(
+    "cannot inspect worktree state at {path:?}: {source}; repair the worktree registration or its permissions before retrying"
+)]
+#[diagnostic(code(git_wipe::git::unreadable_worktree_state))]
+pub struct UnreadableWorktreeState {
+    path: PathBuf,
+    source: std::io::Error,
+}
+
 /// String-based selection and backend arguments cannot safely represent this path.
 #[derive(Debug, thiserror::Error, miette::Diagnostic)]
 #[error(
@@ -1212,14 +1223,10 @@ impl Git {
             // --no-deref alone can delete a symbolic ref with a matching resolved OID.
             // Once prepared, Git holds the ref lock, so this type check cannot race a Git writer.
             self.check_branch_tip(branch, expected)?;
-            if self
-                .worktree_list()?
-                .iter()
-                .any(|wt| wt.branch.as_deref() == Some(branch))
-            {
+            if self.branch_reserved_by_worktree(branch)? {
                 return Err(UnsafeBranchDeletion {
                     branch: branch.into(),
-                    reason: "it is checked out in a registered worktree",
+                    reason: "it is checked out or reserved by an active operation in a registered worktree",
                 }
                 .into());
             }
@@ -1240,6 +1247,127 @@ impl Git {
             return Err(command_error("git", &args, &completed).into());
         }
         result
+    }
+
+    /// Mirror Git's branch.c::prepare_checked_out_branches operation reservations.
+    fn branch_reserved_by_worktree(&self, branch: &str) -> Result<bool> {
+        let checked_out = self
+            .worktree_list()?
+            .iter()
+            .any(|wt| wt.branch.as_deref() == Some(branch));
+        let common = self.run_path(&["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
+        let mut directories = vec![common.clone()];
+        // Enumerate administrative registrations: porcelain can omit entries with missing HEAD,
+        // and resolving through worktree paths loses offline or moved worktrees.
+        let registrations = common.join("worktrees");
+        match std::fs::read_dir(&registrations) {
+            Ok(entries) => {
+                for entry in entries {
+                    let entry = entry.map_err(|source| UnreadableWorktreeState {
+                        path: registrations.clone(),
+                        source,
+                    })?;
+                    directories.push(entry.path());
+                }
+            }
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => {}
+            Err(source) => {
+                return Err(UnreadableWorktreeState {
+                    path: registrations,
+                    source,
+                }
+                .into());
+            }
+        }
+        let reference = format!("refs/heads/{branch}");
+        let mut reserved = checked_out;
+        for directory in directories {
+            let read = |path: &Path| -> Result<String> {
+                std::fs::read_to_string(path).map_err(|source| {
+                    UnreadableWorktreeState {
+                        path: path.to_path_buf(),
+                        source,
+                    }
+                    .into()
+                })
+            };
+            let exists = |path: &Path| -> Result<bool> {
+                // Only a genuinely absent optional state file is harmless; permissions and
+                // dangling symlinks cannot authorize deletion.
+                match std::fs::symlink_metadata(path) {
+                    Ok(_) => Ok(true),
+                    Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(false),
+                    Err(source) => Err(UnreadableWorktreeState {
+                        path: path.to_path_buf(),
+                        source,
+                    }
+                    .into()),
+                }
+            };
+            if directory != common {
+                // Broken registrations must not disappear merely because Git cannot list them.
+                read(&directory.join("gitdir"))?;
+                read(&directory.join("commondir"))?;
+            }
+            let head = read(&directory.join("HEAD"))?;
+            let head = head.trim_end_matches('\n');
+            if let Some(target) = head.strip_prefix("ref: ") {
+                reserved |= target == reference;
+            } else if !matches!(head.len(), 40 | 64) || !head.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                return Err(MalformedWorktreeInventory {
+                    reason: "a registered worktree has an invalid HEAD",
+                }
+                .into());
+            }
+            // wt-status.c::get_branch strips refs/heads/; bisect stores a short name,
+            // rebase stores a full ref (or 'detached HEAD', which reserves no branch).
+            let matches_branch = |name: &str| -> Result<bool> {
+                let name = name.trim_end_matches('\n');
+                if name.is_empty() {
+                    return Err(MalformedWorktreeInventory {
+                        reason: "an active operation has an empty branch reservation",
+                    }
+                    .into());
+                }
+                Ok(name.strip_prefix("refs/heads/").unwrap_or(name) == branch)
+            };
+            for backend in ["rebase-apply", "rebase-merge"] {
+                let state = directory.join(backend);
+                // rebase-apply/applying identifies git-am, which has no rebase head-name.
+                if exists(&state)?
+                    && (backend != "rebase-apply" || !exists(&state.join("applying"))?)
+                {
+                    reserved |= matches_branch(&read(&state.join("head-name"))?)?;
+                }
+            }
+            if exists(&directory.join("BISECT_LOG"))? {
+                reserved |= matches_branch(&read(&directory.join("BISECT_START"))?)?;
+            }
+            // sequencer.c::sequencer_get_update_refs_state reads triples: full ref,
+            // before OID, after OID, in this per-worktree rebase-merge path.
+            let updates = directory.join("rebase-merge/update-refs");
+            if exists(&updates)? {
+                let contents = read(&updates)?;
+                let lines: Vec<_> = contents.lines().collect();
+                let (records, remainder) = lines.as_chunks::<3>();
+                if !remainder.is_empty()
+                    || records.iter().any(|record| {
+                        record[1..].iter().any(|oid| {
+                            !matches!(oid.len(), 40 | 64)
+                                || !oid.bytes().all(|b| b.is_ascii_hexdigit())
+                        })
+                    })
+                {
+                    return Err(MalformedWorktreeInventory {
+                        reason: "a registered worktree has invalid rebase update-refs state",
+                    }
+                    .into());
+                }
+                reserved |= records.iter().any(|record| record[0] == reference);
+            }
+        }
+        Ok(reserved)
     }
 
     /// Return true if a local branch ref exists.
@@ -2806,6 +2934,116 @@ locked work in progress, do not remove
         git.branch_delete(branch, &actual)?;
         assert!(!reflog.exists());
         assert_eq!(git.config_get("branch.feature/done.description")?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn conditional_deletion_preserves_real_operation_reservations_in_every_worktree() -> Result<()>
+    {
+        for operation in ["bisect", "rebase-merge", "rebase-apply", "update-refs"] {
+            for linked in [false, true] {
+                let (dir, git) = crate::test_helpers::init_repo()?;
+                git.run(&["checkout", "-b", "topic"])?;
+                for index in 0..4 {
+                    std::fs::write(dir.path().join("README.md"), format!("topic {index}"))?;
+                    git.run(&["commit", "-am", &format!("topic {index}")])?;
+                }
+                if operation == "update-refs" {
+                    git.run(&["branch", "reserved"])?;
+                }
+                git.run(&["checkout", "main"])?;
+                std::fs::write(dir.path().join("README.md"), "conflicting main")?;
+                git.run(&["commit", "-am", "main change"])?;
+                let path = if linked {
+                    let path = dir.path().join("linked");
+                    git.run(&["worktree", "add", path_arg(&path)?, "topic"])?;
+                    path
+                } else {
+                    git.run(&["checkout", "topic"])?;
+                    dir.path().to_path_buf()
+                };
+                let active = git.in_dir(&path);
+                if operation == "bisect" {
+                    active.run(&["bisect", "start", "HEAD", "HEAD~4"])?;
+                } else {
+                    let flag = match operation {
+                        "rebase-apply" => "--apply",
+                        "update-refs" => "--update-refs",
+                        _ => "--merge",
+                    };
+                    // The real conflict pauses Git after it has detached HEAD and written state.
+                    assert!(active.run(&["rebase", flag, "main"]).is_err());
+                }
+                assert!(!active.run_exit_code(&["symbolic-ref", "--quiet", "HEAD"])?);
+                let branch = if operation == "update-refs" {
+                    "reserved"
+                } else {
+                    "topic"
+                };
+                let expected = git.ref_tips("refs/heads/")?[branch].clone();
+                git.config_set(&format!("branch.{branch}.description"), "keep")?;
+                let reflog = dir.path().join(format!(".git/logs/refs/heads/{branch}"));
+                let before = std::fs::read(&reflog)?;
+                for missing in [false, true] {
+                    if missing {
+                        if !linked {
+                            break;
+                        }
+                        std::fs::remove_dir_all(&path)?;
+                    }
+                    assert!(
+                        git.branch_delete(branch, &expected).is_err(),
+                        "{operation}, linked={linked}, missing={missing}"
+                    );
+                    assert_eq!(git.ref_tips("refs/heads/")?[branch], expected);
+                    assert_eq!(std::fs::read(&reflog)?, before);
+                    assert_eq!(
+                        git.config_get(&format!("branch.{branch}.description"))?
+                            .as_deref(),
+                        Some("keep")
+                    );
+                    // A normal ref update proves the refusal released the prepared transaction.
+                    git.run(&["update-ref", &format!("refs/heads/{branch}"), &expected])?;
+                }
+                git.run(&["branch", "unrelated", "main"])?;
+                let unrelated = git.ref_tips("refs/heads/")?["unrelated"].clone();
+                git.branch_delete("unrelated", &unrelated)?;
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn conditional_deletion_fails_closed_for_incomplete_or_unreadable_registration_state()
+    -> Result<()> {
+        for damaged in [
+            "HEAD",
+            "gitdir",
+            "commondir",
+            "rebase-merge/head-name",
+            "rebase-merge/update-refs",
+        ] {
+            let (dir, git) = crate::test_helpers::init_repo()?;
+            git.run(&["branch", "topic"])?;
+            git.run(&["worktree", "add", "--detach", "linked"])?;
+            let state = dir.path().join(".git/worktrees/linked");
+            if !damaged.contains('/') {
+                std::fs::remove_file(state.join(damaged))?;
+            } else {
+                std::fs::create_dir(state.join("rebase-merge"))?;
+                if damaged.ends_with("update-refs") {
+                    std::fs::write(state.join("rebase-merge/head-name"), "detached HEAD\n")?;
+                    std::fs::write(state.join(damaged), "refs/heads/topic\ninvalid\n")?;
+                } else {
+                    // A directory in place of a file gives a deterministic read failure even as root.
+                    std::fs::create_dir(state.join(damaged))?;
+                }
+            }
+            let expected = git.ref_tips("refs/heads/")?["topic"].clone();
+            assert!(git.branch_delete("topic", &expected).is_err());
+            assert_eq!(git.ref_tips("refs/heads/")?["topic"], expected);
+            git.run(&["update-ref", "refs/heads/topic", &expected])?;
+        }
         Ok(())
     }
 
