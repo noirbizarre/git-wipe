@@ -33,6 +33,8 @@
 into your main branch(es) and offers to delete them -- both locally and on
 configured remotes. It also handles orphaned worktree cleanup.
 
+![Interactive cleanup of merged local and remote branches and a linked worktree, preserving unfinished work](docs/images/demo.gif)
+
 ## Features
 
 - **Clean up branches and worktrees** locally and on configured remotes, including orphaned worktrees.

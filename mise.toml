@@ -275,3 +275,10 @@ run = """
 resvg docs/images/social-preview.svg docs/images/social-preview.png
 echo "docs/images/social-preview.png — upload under Settings > General > Social preview"
 """
+
+[tasks.demo]
+description = "Record the README demo in a disposable local repository"
+depends = ["build"]
+# Recording dependencies are not needed by normal development or CI.
+tools = { vhs = "0.12.1", ttyd = "1.7.7" }
+run = "bash docs/demo.sh"
