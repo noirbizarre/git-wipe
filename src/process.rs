@@ -378,6 +378,8 @@ mod tests {
         assert!(processes[1].interactive_shell);
     }
 
+    // lsof reports Unix paths; Windows treats the literal backslashes as separators.
+    #[cfg(unix)]
     #[test]
     fn lsof_escaped_names_protect_control_unicode_and_literal_escape_paths() {
         let snapshot = Snapshot(parse_lsof(
