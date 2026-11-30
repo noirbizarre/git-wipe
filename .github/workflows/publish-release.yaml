@@ -30,7 +30,7 @@ env:
   MISE_NO_HOOKS: "1"
   RUSTUP_MAX_RETRIES: "10"
   RUSTFLAGS: -D warnings
-  # gh-ship runs on the version tag; main CI publishes to the rolling channel.
+  # Tagged runs use the version tag; manual or reusable non-tag runs publish to the rolling channel.
   TAG: ${{ startsWith(inputs.ref || github.ref, 'refs/tags/') && github.ref_name || vars.PRERELEASE_NAME || 'development' }}
 
 jobs:
