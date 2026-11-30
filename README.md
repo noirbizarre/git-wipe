@@ -718,7 +718,8 @@ setup wizard runs automatically:
 5. If [worktrunk](https://worktrunk.dev) (`wt`) is detected on `$PATH`, asks whether to use it for worktree removal
 6. If a remote points at a known forge (GitHub, GitLab, Gitea or Forgejo, recognised from its URL alone, with no
    network access), asks whether to enable [forge detection](#forge-detection). With remotes on different forges,
-   the question names each remote and its forge. Declining, or having no recognisable forge, keeps the offline
+   the question lists each detected forge provider once, without remote names. Declining, or having no recognisable
+   forge, keeps the offline
    behaviour; `git wipe setup` reruns the wizard at any time
 
 When re-run on an already configured repository, every step is pre-filled from
