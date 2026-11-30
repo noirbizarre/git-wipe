@@ -3305,13 +3305,30 @@ fn pull_refuses_divergence_in_every_checkout_location() {
 }
 
 #[test]
-#[cfg(unix)]
+// APFS rejects invalid UTF-8 filenames; the stale-metadata case below covers its preflight.
+#[cfg(all(unix, not(target_os = "macos")))]
 fn non_utf8_worktree_paths_fail_before_fetch_unlock_or_any_deletion() {
+    assert_non_utf8_worktree_preflight(false);
+}
+
+#[test]
+#[cfg(unix)]
+fn non_utf8_worktree_metadata_fails_before_fetch_unlock_or_any_deletion() {
+    assert_non_utf8_worktree_preflight(true);
+}
+
+#[cfg(unix)]
+fn assert_non_utf8_worktree_preflight(stale_metadata: bool) {
     use std::os::unix::ffi::OsStrExt;
     let (dir, work, bare) = init_repo_with_remote();
-    let wt = dir
+    let invalid = dir
         .path()
         .join(std::ffi::OsStr::from_bytes(b"invalid-\xff"));
+    let wt = if stale_metadata {
+        dir.path().join("valid")
+    } else {
+        invalid.clone()
+    };
     for (args, path) in [
         (vec!["worktree", "add", "-b", "feature/invalid"], Some(&wt)),
         (
@@ -3331,6 +3348,15 @@ fn non_utf8_worktree_paths_fail_before_fetch_unlock_or_any_deletion() {
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
+    }
+    if stale_metadata {
+        // A stale inventory entry can contain arbitrary bytes even on APFS.
+        // Keep a real locked checkout to verify that preflight preserves it too.
+        let link = std::fs::read_to_string(wt.join(".git")).unwrap();
+        let admin = std::path::Path::new(link.trim().strip_prefix("gitdir: ").unwrap());
+        let mut record = invalid.join(".git").as_os_str().as_bytes().to_vec();
+        record.push(b'\n');
+        std::fs::write(admin.join("gitdir"), record).unwrap();
     }
     let before = git_rev_parse(&work, "origin/main");
     advance_remote_branch(&bare, dir.path());
