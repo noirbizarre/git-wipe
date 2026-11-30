@@ -27,7 +27,7 @@ options=('!strip' '!debug')
 # This project tags without a `v` prefix, so the tag is `$pkgver` as-is.
 #
 # The release archive, not the raw executable: it carries the man pages,
-# completions and service unit the bare binary cannot. makepkg extracts it into
+# and completions the bare binary cannot. makepkg extracts it into
 # `$srcdir/<crate>-$pkgver-<asset>/`, laid out as a prefix.
 source_x86_64=("git-wipe-$pkgver-x86_64.tar.gz::$url/releases/download/$pkgver/git-wipe_${pkgver}_linux-amd64.tar.gz")
 sha256sums_x86_64=('@SHA256_X86_64@')
@@ -43,8 +43,8 @@ package() {
 
 	install -Dm755 bin/git-wipe "$pkgdir/usr/bin/git-wipe"
 	# The rest of the archive is already laid out as `/usr`: man pages,
-	# completions and the service unit land where they belong, and only what
-	# the project actually ships is there to copy.
+	# and completions land where they belong, and only what the project
+	# actually ships is there to copy.
 	[ -d share ] && cp -a share "$pkgdir/usr/"
 	[ -d lib ] && cp -a lib "$pkgdir/usr/"
 	# MIT is not one of the licences Arch keeps in /usr/share/licenses/common.
