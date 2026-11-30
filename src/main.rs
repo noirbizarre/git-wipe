@@ -434,7 +434,7 @@ fn handle_config_command(
 
         ConfigAction::Set { key, value } => {
             let full_key = config::normalize_key(&key)?;
-            config::validate_key_value(&full_key, &value)
+            let value = config::normalize_value(&full_key, &value)
                 .with_context(|| format!("invalid value for {full_key}"))?;
             git.config_set_scoped(&full_key, &value, write_scope)?;
             ui.success(&format!("Set {key} = {value}"));
@@ -443,7 +443,7 @@ fn handle_config_command(
 
         ConfigAction::Add { key, value } => {
             let key = config::normalize_key(&key)?;
-            config::validate_key_value(&key, &value)
+            let value = config::normalize_value(&key, &value)
                 .with_context(|| format!("invalid value for {key}"))?;
             git.config_add_scoped(&key, &value, write_scope)?;
             ui.success(&format!("Added {key} = {value}"));

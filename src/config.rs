@@ -166,17 +166,21 @@ pub fn normalize_key(key: &str) -> Result<String> {
     Ok(format!("wipe.{short}"))
 }
 
-/// Branch flags use the same boolean validation as other persisted flags.
-pub fn validate_key_value(full_key: &str, value: &str) -> Result<()> {
+/// Validate and canonicalize accepted booleans before Git persists literal text.
+pub fn normalize_value(full_key: &str, value: &str) -> Result<String> {
     if let Some(key) = full_key.strip_prefix("wipe.") {
-        validate_value(key, value)
+        validate_value(key, value)?;
+        match key {
+            // Git's typed reader rejects padded literal booleans accepted by our parser.
+            "worktrunk" | "noremote" | "ignorelocks" | "checkbusy" => {
+                Ok(parse_bool(value)?.to_string())
+            }
+            "forge" => Ok(value.parse::<ForgeSetting>()?.to_string()),
+            _ => Ok(value.to_owned()),
+        }
     } else {
-        // Git's boolean reader rejects padded text; never persist a flag it cannot reload.
-        anyhow::ensure!(
-            value == value.trim(),
-            "use a boolean without surrounding whitespace"
-        );
-        parse_bool(value).map(|_| ())
+        // Branch flags must round-trip through the same typed Git reader as wipe flags.
+        Ok(parse_bool(value)?.to_string())
     }
 }
 

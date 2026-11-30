@@ -396,21 +396,68 @@ fn branch_flags_preserve_subsection_names_and_resolve_scope_overrides() {
 }
 
 #[test]
-fn padded_branch_booleans_are_rejected_without_breaking_later_reads() {
+fn accepted_booleans_are_canonicalized_and_reload_across_settings_and_scopes() {
     let sandbox = Sandbox::new();
-    let key = "branch.main.wipe-protected";
-    sandbox.run(true, &["config", "set", key, "true"]);
-    for action in ["set", "add"] {
-        for value in [" true ", "false ", "\tyes", " on\n"] {
-            sandbox
-                .command(true)
-                .args(["config", action, key, value])
-                .assert()
-                .failure()
-                .stderr(predicates::str::contains("without surrounding whitespace"));
-            assert_eq!(sandbox.run(true, &["config", "get", key]), b"true\n");
-            let report = sandbox.json(true, &["config", "list"]);
-            assert_eq!(report["branch_protected"], serde_json::json!(["main"]));
+    for global in [false, true] {
+        for (key, field) in [
+            ("noremote", "no_remote"),
+            ("ignorelocks", "ignore_locks"),
+            ("checkbusy", "check_busy"),
+            ("worktrunk", "worktrunk"),
+            ("forge", "forge"),
+            ("branch.main.wipe-protected", "branch_protected"),
+            ("branch.main.wipe-ignored", "branch_ignored"),
+        ] {
+            for action in ["set", "add"] {
+                for (value, expected) in [
+                    (" true ", true),
+                    ("false ", false),
+                    ("\tyes", true),
+                    (" on\n", true),
+                    (" OFF\t", false),
+                    (" No ", false),
+                    (" 1 ", true),
+                    ("\n0\t", false),
+                ] {
+                    // Each iteration tests the selected scope without an earlier local override.
+                    sandbox.run(true, &["config", "unset", key]);
+                    let mut args = vec!["config", action, key, value];
+                    if global {
+                        args.push("--global");
+                    }
+                    sandbox.run(true, &args);
+                    let mut get = vec!["config", "get", key];
+                    let mut list = vec!["config", "list"];
+                    if global {
+                        get.push("--global");
+                        list.push("--global");
+                    }
+                    assert_eq!(
+                        sandbox.run(true, &get),
+                        if expected {
+                            b"true\n".as_slice()
+                        } else {
+                            b"false\n".as_slice()
+                        }
+                    );
+                    let report = sandbox.json(true, &list);
+                    let expected = if key.starts_with("branch.") {
+                        if expected {
+                            serde_json::json!(["main"])
+                        } else {
+                            serde_json::json!([])
+                        }
+                    } else if key == "forge" {
+                        serde_json::json!(if expected { "true" } else { "false" })
+                    } else {
+                        serde_json::json!(expected)
+                    };
+                    assert_eq!(
+                        report[field], expected,
+                        "{key}={value:?} ({action}, global={global})"
+                    );
+                }
+            }
         }
     }
 }
