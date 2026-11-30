@@ -1224,6 +1224,48 @@ fn terminal_verbose_and_json_modes_do_not_animate_fetch_or_pull() {
 }
 
 #[test]
+fn cancelling_the_forge_question_does_not_save_partial_setup() {
+    for cancel in [b"\x1b", b"\x03"] {
+        for configured in [false, true] {
+            let dir = init_repo();
+            if configured {
+                configure(&dir);
+                git(&dir, &["config", "wipe.forge", "true"]);
+            }
+            git(
+                &dir,
+                &[
+                    "remote",
+                    "add",
+                    "origin",
+                    "https://github.com/example/example.git",
+                ],
+            );
+            let path = dir.path().join(".git/config");
+            let before = std::fs::read(&path).unwrap();
+            let mut session = Session::start(&dir, &["setup", "--no-color"]);
+            session.expect("Which branches should be protected from deletion?");
+            session.send(b"\r");
+            session.expect("Additional patterns to protect");
+            session.send(b"release/*\r");
+            session.expect("Branch patterns to ignore entirely");
+            session.send(b"\r");
+            session.expect("Which remotes should merged branches be deleted from?");
+            session.send(b"\r");
+            if session.expect_one_of(&["Worktrunk detected:", "GitHub detected:"]) == 0 {
+                session.send(b"\r");
+                session.expect("GitHub detected:");
+            }
+            session.send(cancel);
+            session.finish(false);
+            assert!(session.text().contains("Cancelled."), "{}", session.text());
+            assert!(!session.text().contains("Configuration saved"));
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+        }
+    }
+}
+
+#[test]
 fn cancelling_text_input_does_not_save_partial_setup() {
     for cancel in [b"\x1b", b"\x03"] {
         let dir = init_repo();

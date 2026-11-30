@@ -574,7 +574,7 @@ impl Config {
         };
 
         // ── Forge ────────────────────────────────────────────────────
-        let forge = forge_step(git, ui, existing.as_ref().and_then(|c| c.forge));
+        let forge = forge_step(git, ui, existing.as_ref().and_then(|c| c.forge))?;
 
         // ── Save ─────────────────────────────────────────────────────
 
@@ -620,24 +620,22 @@ impl Config {
 /// Offer forge-backed merge detection when a remote points at a known forge.
 ///
 /// Only identifies forges from remote URLs: nothing is contacted, so it works
-/// offline and with no credentials. Setup must never fail because of it, so
-/// every problem here, a failed prompt included, just means "not enabled".
+/// offline and with no credentials. Detection is best-effort, but prompt
+/// cancellation must abort setup before any answers are saved.
 ///
 /// `current` is the setting already in place (a re-run of the wizard). With
 /// nothing detected there is nothing to ask, so it is kept as it is rather than
 /// wiped; otherwise it only picks the default answer.
-fn forge_step(git: &Git, ui: &Ui, current: Option<ForgeSetting>) -> Option<ForgeSetting> {
+fn forge_step(git: &Git, ui: &Ui, current: Option<ForgeSetting>) -> Result<Option<ForgeSetting>> {
     let remotes = git.remotes().unwrap_or_default();
     let detections = forge::detect_remotes(git, &remotes);
     if detections.is_empty() {
-        return current;
+        return Ok(current);
     }
 
     let question = forge_question(&detections);
-    let confirmed = ui
-        .confirm(&question, forge_default(current))
-        .unwrap_or(false);
-    forge_result(current, confirmed)
+    let confirmed = ui.confirm(&question, forge_default(current))?;
+    Ok(forge_result(current, confirmed))
 }
 
 /// Whether the forge question is pre-answered "yes": only when it is enabled.
