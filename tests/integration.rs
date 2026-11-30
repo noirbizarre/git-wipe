@@ -139,7 +139,10 @@ mod busy_worktrees {
                     &dir,
                     "feature/weird",
                     " space \"quote\"\ttab-é\nnewline \n",
-                );
+                )
+                // Git reports physical paths on macOS, where /var aliases /private/var.
+                .canonicalize()
+                .unwrap();
                 if orphan {
                     assert!(
                         StdCommand::new("git")

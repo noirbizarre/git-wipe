@@ -9,6 +9,7 @@ pub struct Process {
     pub comm: String,
     parent: u32,
     cwd: Option<PathBuf>,
+    lsof_literal_cwd: Option<PathBuf>,
     interactive_shell: bool,
 }
 
@@ -42,9 +43,12 @@ impl Snapshot {
 
     pub fn busy(&self, path: &Path) -> Option<&Process> {
         let root = normalize(path);
-        self.0
-            .iter()
-            .find(|p| p.cwd.as_ref().is_some_and(|cwd| cwd.starts_with(&root)))
+        self.0.iter().find(|p| {
+            p.cwd
+                .iter()
+                .chain(&p.lsof_literal_cwd)
+                .any(|cwd| cwd.starts_with(&root))
+        })
     }
 }
 
@@ -124,6 +128,7 @@ fn collect() -> Vec<Process> {
                 parent,
                 interactive_shell: !args.is_empty() && interactive_shell(&comm, &args, terminal),
                 comm,
+                lsof_literal_cwd: None,
                 cwd: std::fs::read_link(path.join("cwd"))
                     .ok()
                     .map(|p| normalize(&p)),
@@ -189,6 +194,7 @@ fn parse_lsof(bytes: &[u8]) -> Vec<Process> {
                     parent: 0,
                     comm: String::new(),
                     cwd: None,
+                    lsof_literal_cwd: None,
                     interactive_shell: false,
                 });
                 current = Some(processes.len() - 1);
@@ -201,12 +207,47 @@ fn parse_lsof(bytes: &[u8]) -> Vec<Process> {
                     process.comm = value.into_owned();
                     // lsof has no argv/tty evidence; known shell records are refined below.
                 }
-                b'n' => process.cwd = Some(normalize(Path::new(value.as_ref()))),
+                b'n' => {
+                    // Even -F0 escapes control/non-ASCII bytes. Keep the literal
+                    // interpretation too: lsof does not disambiguate literal \\n.
+                    process.lsof_literal_cwd = Some(normalize(Path::new(value.as_ref())));
+                    let decoded = decode_lsof_name(value.as_bytes());
+                    process.cwd = Some(normalize(Path::new(
+                        String::from_utf8_lossy(&decoded).as_ref(),
+                    )));
+                }
                 _ => {}
             }
         }
     }
     processes
+}
+
+#[cfg(any(test, all(unix, not(target_os = "linux"))))]
+fn decode_lsof_name(bytes: &[u8]) -> Vec<u8> {
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let remaining = &bytes[index..];
+        let escape = match remaining {
+            [b'\\', b'b', ..] => Some((8, 2)),
+            [b'\\', b'f', ..] => Some((12, 2)),
+            [b'\\', b'r', ..] => Some((b'\r', 2)),
+            [b'\\', b'n', ..] => Some((b'\n', 2)),
+            [b'\\', b't', ..] => Some((b'\t', 2)),
+            [b'\\', b'x', high, low, ..] => char::from(*high)
+                .to_digit(16)
+                .zip(char::from(*low).to_digit(16))
+                .map(|(high, low)| (((high << 4) | low) as u8, 4)),
+            [b'^', value @ b'@'..=b'_', ..] => Some((value - b'@', 2)),
+            [b'^', b'?', ..] => Some((127, 2)),
+            _ => None,
+        };
+        let (byte, consumed) = escape.unwrap_or((bytes[index], 1));
+        decoded.push(byte);
+        index += consumed;
+    }
+    decoded
 }
 
 #[cfg(any(test, all(unix, not(target_os = "linux"))))]
@@ -230,6 +271,7 @@ fn merge_ps(processes: &mut Vec<Process>, output: &str) {
                 parent,
                 comm: fields[3].into(),
                 cwd: None,
+                lsof_literal_cwd: None,
                 interactive_shell: false,
             });
             processes.len() - 1
@@ -278,6 +320,7 @@ mod tests {
             parent,
             comm: "worker".into(),
             cwd: Some("/repo/wt/sub".into()),
+            lsof_literal_cwd: None,
             interactive_shell: shell,
         };
         let snapshot = Snapshot::excluding_ancestry(
@@ -335,6 +378,29 @@ mod tests {
         assert!(processes[1].interactive_shell);
     }
 
+    #[test]
+    fn lsof_escaped_names_protect_control_unicode_and_literal_escape_paths() {
+        let snapshot = Snapshot(parse_lsof(
+            b"p42\0R7\0csleep\0\nfcwd\0n/repo/ tab\\t-\\xc3\\xa9\\n/sub\0\n",
+        ));
+        assert_eq!(
+            snapshot.busy(Path::new("/repo/ tab\t-é\n")).unwrap().pid,
+            42
+        );
+        assert_eq!(
+            snapshot
+                .busy(Path::new(r"/repo/ tab\t-\xc3\xa9\n"))
+                .unwrap()
+                .pid,
+            42
+        );
+        assert!(snapshot.busy(Path::new("/repo/ tab")).is_none());
+        assert_eq!(
+            decode_lsof_name(br"\b\f\r^A^?\xzz\q"),
+            b"\x08\x0c\r\x01\x7f\\xzz\\q"
+        );
+    }
+
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
     #[test]
     fn a_live_sleep_is_detected_in_a_fixture_worktree() {
@@ -351,7 +417,10 @@ mod tests {
                 let _ = self.0.wait();
             }
         }
-        let (_dir, _git, path) = crate::test_helpers::init_repo_with_locked_worktree().unwrap();
+        let (dir, _git, _) = crate::test_helpers::init_repo_with_locked_worktree().unwrap();
+        // Exercise actual lsof escaping, including under Linux's fallback check.
+        let path = dir.path().join(" tab\t-é\nnewline \n");
+        std::fs::create_dir(&path).unwrap();
         // spawn returns after exec, so cwd is already established without a delay.
         let child = Child(
             std::process::Command::new("sleep")
@@ -361,7 +430,7 @@ mod tests {
                 .unwrap(),
         );
         let snapshot = Snapshot::collect(true);
-        let process = snapshot.busy(Path::new(&path)).unwrap();
+        let process = snapshot.busy(&path).unwrap();
         assert_eq!(process.pid, child.0.id());
         assert_eq!(process.comm, "sleep");
         #[cfg(target_os = "linux")]
@@ -371,7 +440,7 @@ mod tests {
             .is_ok()
         {
             let fallback = Snapshot::excluding_ancestry(collect_lsof(), std::process::id());
-            assert_eq!(fallback.busy(Path::new(&path)).unwrap().pid, child.0.id());
+            assert_eq!(fallback.busy(&path).unwrap().pid, child.0.id());
         }
     }
 
