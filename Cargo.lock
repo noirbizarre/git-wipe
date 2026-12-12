@@ -204,9 +204,9 @@ checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
 name = "choisir"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1ca78f98f5fded9e9cf38a088c484ac5c756e60e88ec482ea4334fd1aa734c07"
+checksum = "3bfbfcab281bd649f542578bc44947fbda4965eb075bd4a8e0e23ad597eb01b7"
 dependencies = [
  "console",
  "dialoguer",
