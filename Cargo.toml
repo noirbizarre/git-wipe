@@ -95,7 +95,7 @@ strip = true
 
 [dependencies]
 anyhow = "1"
-choisir = "0.3.0"
+choisir = "0.4.0"
 clap = { version = "4", features = ["derive"] }
 console = "0.16"
 console-json = "0.1.1"
