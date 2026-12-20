@@ -15,8 +15,56 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 > existing `[wipe]` entries before combining them. In `[branch "<name>"]`
 > sections, rename `sync-protected` to `wipe-protected` and `sync-ignored` to
 > `wipe-ignored`. Review other old keys individually rather than copying them
-> wholesale; the README's Configuration section lists the current settings.
+> wholesale; the README's Configuration section lists the current settings, and
+> `wipe.deleteWorktree` replaces the deprecated `worktrunk` entry.
 > Run `git wipe config list` to review the result before cleanup.
+
+## [0.10.0](https://github.com/noirbizarre/git-wipe/compare/0.9.0..0.10.0) - 2026-12-20
+
+### 💫 Features
+
+- **cleaner** Run optional hooks before and after worktree and branch deletion ([#147](https://github.com/noirbizarre/git-wipe/issues/147)) - ([38adfa4](https://github.com/noirbizarre/git-wipe/commit/38adfa4bfcf3ee051d8551e77c2537fb9ac0095b))
+- **cleaner**  🚨 **breaking** Replace the worktrunk integration with deletion commands ([#146](https://github.com/noirbizarre/git-wipe/issues/146)) - ([05a4702](https://github.com/noirbizarre/git-wipe/commit/05a4702afa328af7cacd5580a2952da857d0e7fd))
+- Support Jujutsu colocated repositories ([#148](https://github.com/noirbizarre/git-wipe/issues/148)) - ([7d4f971](https://github.com/noirbizarre/git-wipe/commit/7d4f97140784d510f8bc229bac18113118d3a15e))
+
+### 🔨 Refactor
+
+- Share the number-and-unit parsing between Size and MinAge - ([6e455e5](https://github.com/noirbizarre/git-wipe/commit/6e455e552accbebbb43c6d75b69434e257132422))
+- Remove the unused miette diagnostics - ([a518296](https://github.com/noirbizarre/git-wipe/commit/a51829638af9ffcf153c65dc7fc04fe52d986587))
+
+### 📚 Documentation
+
+- Remove the stale worktrunk reference in git.rs - ([7c6b3f3](https://github.com/noirbizarre/git-wipe/commit/7c6b3f39c955cffa4c7edfaf063fb9348540a1e0))
+- Point the changelog migration note to deleteWorktree - ([9bcfb49](https://github.com/noirbizarre/git-wipe/commit/9bcfb494906693ea946feae3427234d822d3328e))
+- Correct the completion files and shells in the README - ([133dbd0](https://github.com/noirbizarre/git-wipe/commit/133dbd052db447a3be7fd054689db926dd816870))
+- Describe the three AUR packages in CONTRIBUTING - ([76d4255](https://github.com/noirbizarre/git-wipe/commit/76d42550d6de0232e3e53639a982f817d5973f7e))
+- List every setting that setup keeps - ([c582962](https://github.com/noirbizarre/git-wipe/commit/c5829622774eb54af6400cc56c2947106d59dd52))
+- Drop the redundant prek install step - ([9816575](https://github.com/noirbizarre/git-wipe/commit/9816575f9f0a20a2abac6917d753c3e3cfb6d60e))
+- Complete the task inventory in CONTRIBUTING - ([5564350](https://github.com/noirbizarre/git-wipe/commit/5564350efe7da368c496376458df7bc095e81583))
+- Use gh ship run in the README release section - ([e58d0ba](https://github.com/noirbizarre/git-wipe/commit/e58d0bae15e97af4fe89946a0fb54e63907e72e6))
+- Fill in the AGENTS.md project summary and invariants - ([ac95704](https://github.com/noirbizarre/git-wipe/commit/ac957046740ae4299e195ddcbf1333cc93c7859a))
+- Rewrite the AGENTS.md layout to match src/ - ([2fdd06c](https://github.com/noirbizarre/git-wipe/commit/2fdd06c83ff9e93bb78e6893f59449ac4c7f68e7))
+- Describe the anyhow and Message error model in AGENTS.md - ([e611700](https://github.com/noirbizarre/git-wipe/commit/e611700416ce03f6a8f64a28e3f5aea4f5e84021))
+
+### 🧪 Tests
+
+- Isolate tests from the developer's git configuration - ([e8503c1](https://github.com/noirbizarre/git-wipe/commit/e8503c1da24bdfff68df42d3c8d3e6be4130d02f))
+
+### 🏗️ Build
+
+- **deps** Update cargo dependencies - ([33c3c70](https://github.com/noirbizarre/git-wipe/commit/33c3c7012a0243994942fce2182710365f8398c0))
+- **deps** Update mise tools - ([b3ccd29](https://github.com/noirbizarre/git-wipe/commit/b3ccd29ba1bec57ed956940312a8424bfcdf7304))
+- **deps** Bump resvg and usvg tools - ([0bc7ac6](https://github.com/noirbizarre/git-wipe/commit/0bc7ac656163c52f02676df57925dc0aa9a08b6c))
+- **deps** Bump choisir from 0.3.0 to 0.4.0 ([#142](https://github.com/noirbizarre/git-wipe/issues/142)) - ([bc83b73](https://github.com/noirbizarre/git-wipe/commit/bc83b7363b01bc92883c330bbdedaab1775f33ce))
+- **deps** Bump the rust-dependencies group with 4 updates ([#141](https://github.com/noirbizarre/git-wipe/issues/141)) - ([0f78a67](https://github.com/noirbizarre/git-wipe/commit/0f78a670ababd31432c1df477147dc5408276774))
+
+### 🧹 Chores
+
+- **tpl** Migrate template answers - ([fbe1951](https://github.com/noirbizarre/git-wipe/commit/fbe195172fcefef36fe8e0df3b6ae7f402b06702))
+
+### Tpl
+
+- Render rust at main - ([90cf18b](https://github.com/noirbizarre/git-wipe/commit/90cf18bf23bcc17a14321c617a90741a93889379))
 
 ## [0.9.0](https://github.com/noirbizarre/git-wipe/compare/0.8.0..0.9.0) - 2026-11-30
 
