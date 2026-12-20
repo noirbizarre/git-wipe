@@ -190,7 +190,7 @@ Also configure:
 - a `homebrew` environment holding the secret `TAP_TOKEN`, scoped to push to
   `noirbizarre/homebrew-tap` only.
 - an `aur` environment holding the secret `AUR_SSH_PRIVATE_KEY`, for the AUR
-  account that owns the `git-wipe-bin` package.
+  account that maintains the three packages `git-wipe`, `git-wipe-bin` and `git-wipe-git`.
 
 ### Documentation and coverage services
 
