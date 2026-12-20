@@ -150,7 +150,7 @@ pub enum GitErrorKind {
 /// downcast and react differently to network vs. auth vs. other failures.
 #[derive(Debug, Clone)]
 pub struct GitCommandError {
-    /// Program name, e.g. `git` or `wt`.
+    /// Program name, e.g. `git`.
     pub program: String,
     /// Arguments passed to the program.
     pub args: Vec<String>,
