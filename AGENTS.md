@@ -6,15 +6,19 @@ Notes for anyone — human or otherwise — changing this repository.
 
 Wipe out merged local branches and worktrees
 
-<!-- Replace this with the one paragraph that, if someone read only it, would -->
-<!-- stop them proposing the wrong thing. Then list the invariants below.     -->
+git-wipe is a command-line tool that deletes local branches and worktrees whose
+work is already merged. Deleting a branch or worktree is hard to undo, so the
+tool analyzes first, asks for confirmation, and refuses to delete anything whose
+state changed after the analysis.
 
 ## Non-negotiable invariants
 
 Each of these should be enforced by a hook or a test. An invariant nothing
 checks is a comment, and it will be violated.
 
-<!-- 1. **...** — enforced by `tests/....rs`. -->
+1. **A branch is deleted only while its tip is still the analyzed tip.** A tip
+   that moves after the analysis, a checkout created after selection, or a
+   replaced ref survives — enforced by `tests/analyzed_tip.rs`.
 
 ## Layout
 
