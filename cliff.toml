@@ -28,7 +28,8 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 > existing `[wipe]` entries before combining them. In `[branch "<name>"]`
 > sections, rename `sync-protected` to `wipe-protected` and `sync-ignored` to
 > `wipe-ignored`. Review other old keys individually rather than copying them
-> wholesale; the README's Configuration section lists the current settings.
+> wholesale; the README's Configuration section lists the current settings, and
+> `wipe.deleteWorktree` replaces the deprecated `worktrunk` entry.
 > Run `git wipe config list` to review the result before cleanup.
 """
 body = """

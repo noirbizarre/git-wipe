@@ -6,27 +6,50 @@ Notes for anyone — human or otherwise — changing this repository.
 
 Wipe out merged local branches and worktrees
 
-<!-- Replace this with the one paragraph that, if someone read only it, would -->
-<!-- stop them proposing the wrong thing. Then list the invariants below.     -->
+git-wipe is a command-line tool that deletes local branches and worktrees whose
+work is already merged. Deleting a branch or worktree is hard to undo, so the
+tool analyzes first, asks for confirmation, and refuses to delete anything whose
+state changed after the analysis.
 
 ## Non-negotiable invariants
 
 Each of these should be enforced by a hook or a test. An invariant nothing
 checks is a comment, and it will be violated.
 
-<!-- 1. **...** — enforced by `tests/....rs`. -->
+1. **A branch is deleted only while its tip is still the analyzed tip.** A tip
+   that moves after the analysis, a checkout created after selection, or a
+   replaced ref survives — enforced by `tests/analyzed_tip.rs`.
 
 ## Layout
 
 ```text
 src/
-├── lib.rs      the library surface
-├── main.rs     the git-wipe binary
-├── cli.rs      argument types only
-└── error.rs    the crate's error type
+├── main.rs         the git-wipe binary: command dispatch and error rendering
+├── cli.rs          flags, subcommands, help text, and the resolution of their arguments
+├── config.rs       the [wipe] git config section and the first-run setup wizard
+├── cleaner.rs      the cleanup workflow: fetch, fast-forward, delete what is merged
+├── branches.rs     branch classification and merge detection
+├── worktrees.rs    discovery of linked worktrees, including orphans
+├── status.rs       read-only inventory behind `git wipe status`
+├── git.rs          the typed wrapper every git invocation goes through
+├── forge/          forge-backed merge detection (GitHub, GitLab, Gitea, Forgejo)
+├── user_command.rs configured deletion commands and hooks
+├── process.rs      cwd protection for worktrees
+├── pid.rs          liveness of the pid in a worktree lock reason
+├── message.rs      error and warning text with highlighted values
+├── ui.rs           terminal output and prompts
+├── report.rs       machine-readable `--json` output
+├── duration.rs     values accepted by `--min-age`
+├── size.rs         values accepted by `--min-size`
+├── units.rs        the `<number><unit>` grammar shared by duration and size
+├── parallel.rs     a parallel map over a work queue
+├── test_helpers.rs temporary git repositories for tests
+├── lib.rs          the library: template scaffolding only
+└── error.rs        the library's error type
 ```
 
-Dependencies point inward. Nothing in the library knows a command exists.
+The cleanup engine lives in the binary's modules. The library exposes none of it,
+and the integration tests in `tests/` exercise the binary.
 
 ## Style
 
@@ -34,11 +57,13 @@ Dependencies point inward. Nothing in the library knows a command exists.
 says what. Ideally naming the failure it prevents. A comment that restates the
 code is worse than none.
 
-**Errors are typed and actionable.** `thiserror` for the library, `miette` at
-the binary edge. A diagnostic must carry the two things the user does not
-already know: what specifically failed, and what to do about it. Diagnostic
-codes are `git_wipe::<module>::<kind>`, and a code is a public identifier
-users grep for — renaming one is a breaking change.
+**Errors are actionable.** Modules return `anyhow::Result`. A message must
+carry the two things the user does not already know: what specifically failed,
+and what to do about it. Build user-facing text with `Message` so that values
+such as branch names and paths are highlighted in the terminal. Where a caller
+has to react to the kind of failure (`GitCommandError`, `ForgeError`), define a
+typed error with `thiserror`. `main.rs` renders the error chain in
+`report_error`.
 
 **Test names are sentences.** `an_unchanged_input_produces_no_output`, not
 `test_run_2`. The name should say what would be broken if it failed.

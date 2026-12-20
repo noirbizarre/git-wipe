@@ -14,43 +14,39 @@ use std::process::Command;
 use anyhow::{Context, Result};
 
 /// Refusal is distinct from a failed Git subprocess and carries recovery guidance.
-#[derive(Debug, thiserror::Error, miette::Diagnostic)]
+#[derive(Debug, thiserror::Error)]
 #[error(
     "cannot delete local branch {branch}: {reason}; rerun git wipe to analyze and select it again"
 )]
-#[diagnostic(code(git_wipe::git::unsafe_branch_deletion))]
 pub struct UnsafeBranchDeletion {
     branch: String,
     reason: &'static str,
 }
 
 /// An incomplete checkout inventory cannot authorize any destructive operation.
-#[derive(Debug, thiserror::Error, miette::Diagnostic)]
+#[derive(Debug, thiserror::Error)]
 #[error(
     "malformed worktree inventory: {reason}; inspect `git worktree list --porcelain -z` and repair the worktree registrations before retrying"
 )]
-#[diagnostic(code(git_wipe::git::malformed_worktree_inventory))]
 pub struct MalformedWorktreeInventory {
     reason: &'static str,
 }
 
 /// Unreadable administrative state must never look like an idle worktree.
-#[derive(Debug, thiserror::Error, miette::Diagnostic)]
+#[derive(Debug, thiserror::Error)]
 #[error(
     "cannot inspect worktree state at {path:?}: {source}; repair the worktree registration or its permissions before retrying"
 )]
-#[diagnostic(code(git_wipe::git::unreadable_worktree_state))]
 pub struct UnreadableWorktreeState {
     path: PathBuf,
     source: std::io::Error,
 }
 
 /// String-based selection and backend arguments cannot safely represent this path.
-#[derive(Debug, thiserror::Error, miette::Diagnostic)]
+#[derive(Debug, thiserror::Error)]
 #[error(
     "worktree path is not valid UTF-8: {path:?}; move it to a UTF-8 path with `git worktree move` (or repair its registration) before retrying"
 )]
-#[diagnostic(code(git_wipe::git::unsupported_worktree_path))]
 pub struct UnsupportedWorktreePath {
     path: PathBuf,
 }
@@ -154,7 +150,7 @@ pub enum GitErrorKind {
 /// downcast and react differently to network vs. auth vs. other failures.
 #[derive(Debug, Clone)]
 pub struct GitCommandError {
-    /// Program name, e.g. `git` or `wt`.
+    /// Program name, e.g. `git`.
     pub program: String,
     /// Arguments passed to the program.
     pub args: Vec<String>,

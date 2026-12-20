@@ -10,6 +10,8 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow};
 
+use crate::units::split_number_unit;
+
 const SECOND: u64 = 1;
 const MINUTE: u64 = 60;
 const HOUR: u64 = 60 * MINUTE;
@@ -43,16 +45,9 @@ impl FromStr for MinAge {
     /// The unit may be omitted only for a bare `0`, so that "no guard" can be
     /// written the obvious way.
     fn from_str(s: &str) -> Result<Self> {
-        let trimmed = s.trim();
         let invalid = || anyhow!("invalid duration {s:?}, expected e.g. 0, 30s, 15m, 2h, 7d or 1w");
 
-        let (digits, unit) = trimmed.split_at(
-            trimmed
-                .find(|c: char| !c.is_ascii_digit())
-                .unwrap_or(trimmed.len()),
-        );
-
-        let value: u64 = digits.parse().map_err(|_| invalid())?;
+        let (value, unit) = split_number_unit(s).ok_or_else(invalid)?;
 
         let multiplier = match unit {
             "s" => SECOND,

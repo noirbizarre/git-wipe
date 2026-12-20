@@ -30,6 +30,12 @@ mod cli;
 #[allow(dead_code)]
 mod duration;
 
+// `duration` and `size` name it through `crate::units`, which here resolves
+// against the build script's own root.
+#[path = "src/units.rs"]
+#[allow(dead_code)]
+mod units;
+
 // `cli` names it through `crate::size`, which here resolves against the
 // build script's own root.
 #[path = "src/size.rs"]
@@ -51,6 +57,7 @@ fn main() -> io::Result<()> {
     println!("cargo:rerun-if-changed=src/cli.rs");
     println!("cargo:rerun-if-changed=src/duration.rs");
     println!("cargo:rerun-if-changed=src/size.rs");
+    println!("cargo:rerun-if-changed=src/units.rs");
     println!("cargo:rerun-if-changed=src/forge/setting.rs");
     println!("cargo:rerun-if-changed=build.rs");
 
