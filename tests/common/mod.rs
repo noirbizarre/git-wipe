@@ -12,6 +12,27 @@
 use std::process::Command as StdCommand;
 use tempfile::TempDir;
 
+/// The device that reads as an empty file, so git sees no configuration there.
+const EMPTY_CONFIG: &str = if cfg!(windows) { "NUL" } else { "/dev/null" };
+
+/// Hide the developer's git configuration from every test in this crate.
+///
+/// Tests spawn `git` and `git-wipe` in hundreds of places, and `git-wipe` reads
+/// its own settings (`wipe.noremote`, `wipe.forge`, `wipe.checkbusy`, ...) from
+/// git configuration. A developer who has set any of them globally would
+/// otherwise see unrelated tests fail, or pass only on their machine. Setting
+/// the variables once here, before `main` and before any thread exists, is
+/// inherited by every child process, so no spawn site can forget it.
+/// `HOME` is left alone because some tests assert on its expansion.
+#[ctor::ctor(unsafe)]
+fn isolate_git_from_the_developer_configuration() {
+    // SAFETY: runs before `main`, while the process is still single-threaded.
+    unsafe {
+        std::env::set_var("GIT_CONFIG_GLOBAL", EMPTY_CONFIG);
+        std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+    }
+}
+
 /// A pid far beyond any real OS's pid_max (Linux tops out at 4194304 even at
 /// its highest configurable ceiling; macOS/BSD/Windows are far lower), so it
 /// is guaranteed dead without spawning and reaping a process. Mirrors
