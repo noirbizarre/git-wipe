@@ -983,12 +983,12 @@ version and the changelog produced by [git-cliff](https://git-cliff.org)
 (`cliff.toml`). gh-ship never versions and never writes changelogs; it drives
 the lifecycle:
 
-1. push to `main` → `gh ship prepare` opens or updates the **Release PR** on
+1. push to `main` → `gh ship run` opens or updates the **Release PR** on
    the `release/next` branch, carrying the `Cargo.toml` bump and the changelog;
 2. review the changelog and merge that PR;
-3. `gh ship release` tags the merge commit as `X.Y.Z`, drafts the release,
-   attaches the cross-compiled binaries, publishes the crate to crates.io, and
-   only then makes the release public.
+3. `gh ship run` tags the merge commit as `X.Y.Z` and drafts the release, and the
+   Publish Release workflow attaches the cross-compiled binaries, publishes the
+   crate to crates.io, and only then makes the release public.
 
 Maintainers do not tag by hand. `gh ship validate` runs in CI, so a workflow
 that stops satisfying the contract fails on a pull request rather than
