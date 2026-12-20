@@ -846,7 +846,8 @@ When re-run on an already configured repository, every step is pre-filled from
 the current settings (protected branches and patterns, ignored patterns,
 remotes and forge), so pressing Enter at each step saves the same
 configuration. Settings the wizard does not ask about (`effort`, `minAge`,
-`minSize`, `jobs`, `ignoreLocks`, `deleteWorktree`, `deleteBranch`) are kept as they are.
+`minSize`, `jobs`, `ignoreLocks`, `checkBusy`, `forgeRepo`, `deleteWorktree`, `deleteBranch` and the
+four hook settings) are kept as they are.
 
 ## How it works
 
