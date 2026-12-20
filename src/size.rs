@@ -9,6 +9,8 @@ use std::str::FromStr;
 
 use anyhow::{Result, anyhow};
 
+use crate::units::split_number_unit;
+
 const KB: u64 = 1024;
 const MB: u64 = KB * 1024;
 const GB: u64 = MB * 1024;
@@ -42,16 +44,9 @@ impl FromStr for Size {
     /// The unit may be omitted only for a bare `0`, so that "no guard" can be
     /// written the obvious way.
     fn from_str(s: &str) -> Result<Self> {
-        let trimmed = s.trim();
         let invalid = || anyhow!("invalid size {s:?}, expected e.g. 0, 512B, 100K, 100M or 2G");
 
-        let (digits, unit) = trimmed.split_at(
-            trimmed
-                .find(|c: char| !c.is_ascii_digit())
-                .unwrap_or(trimmed.len()),
-        );
-
-        let value: u64 = digits.parse().map_err(|_| invalid())?;
+        let (value, unit) = split_number_unit(s).ok_or_else(invalid)?;
 
         let multiplier = match unit {
             "B" => 1,

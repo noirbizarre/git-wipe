@@ -30,6 +30,7 @@ mod status;
 #[cfg(test)]
 mod test_helpers;
 mod ui;
+mod units;
 mod user_command;
 mod worktrees;
 
