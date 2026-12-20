@@ -63,7 +63,7 @@ paru -S git-wipe-bin
 From crates.io:
 
 ```sh
-cargo install git-wipe
+cargo install --locked git-wipe
 ```
 
 Or grab a prebuilt binary for your platform from the
