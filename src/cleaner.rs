@@ -52,6 +52,15 @@ fn warn(ui: &Ui, report: &mut Report, message: impl Into<Message>) {
     report.push_warning(message.to_string());
 }
 
+/// Commands run before and after git-wipe deletes a worktree or a local branch.
+#[derive(Debug, Clone, Default)]
+pub struct Hooks {
+    pub before_delete_worktree: Option<String>,
+    pub after_delete_worktree: Option<String>,
+    pub before_delete_branch: Option<String>,
+    pub after_delete_branch: Option<String>,
+}
+
 /// Options controlling cleaner behaviour, derived from CLI flags.
 #[derive(Debug, Clone, Default)]
 pub struct CleanerOptions {
@@ -75,6 +84,8 @@ pub struct CleanerOptions {
     pub delete_worktree: Option<String>,
     /// Shell command replacing the checked local branch deletion; `None` uses Git.
     pub delete_branch: Option<String>,
+    /// Hooks run around each deletion; `None` runs nothing.
+    pub hooks: Hooks,
     /// How thorough merge detection should be.
     pub effort: Effort,
     /// Whether the forge is asked about merged or closed pull/merge requests first.
@@ -979,10 +990,12 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                             }
                         }
                         if opts.dry_run {
-                            ui.dry_run(&would_remove_worktree(
-                                &wt.path,
-                                opts.delete_worktree.as_deref(),
-                            ));
+                            dry_run_steps(
+                                ui,
+                                opts.hooks.before_delete_worktree.as_deref(),
+                                &would_remove_worktree(&wt.path, opts.delete_worktree.as_deref()),
+                                opts.hooks.after_delete_worktree.as_deref(),
+                            );
                             report.local.worktrees.push(WorktreeEntry {
                                 path: path_string(&wt.path),
                                 branch: Some(branch.clone()),
@@ -1006,11 +1019,15 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                                         !opts.no_ignore_locks,
                                         false,
                                         Some((branch, &expected_tips[branch])),
+                                        &opts.hooks,
                                     )
                                 },
                             );
                             let status = match result {
-                                Ok(()) => {
+                                Ok(after_warning) => {
+                                    if let Some(message) = after_warning {
+                                        warn(ui, &mut report, message);
+                                    }
                                     wt_removed += 1;
                                     if let Some(&bytes) = sizes.get(&wt.path) {
                                         freed_bytes += bytes;
@@ -1101,10 +1118,12 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                         }
                     }
                     if opts.dry_run {
-                        ui.dry_run(&would_remove_worktree(
-                            &wt.path,
-                            opts.delete_worktree.as_deref(),
-                        ));
+                        dry_run_steps(
+                            ui,
+                            opts.hooks.before_delete_worktree.as_deref(),
+                            &would_remove_worktree(&wt.path, opts.delete_worktree.as_deref()),
+                            opts.hooks.after_delete_worktree.as_deref(),
+                        );
                         report.local.worktrees.push(WorktreeEntry {
                             path: path_string(&wt.path),
                             branch: wt.branch.clone(),
@@ -1128,11 +1147,15 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                                     !opts.no_ignore_locks,
                                     true,
                                     None,
+                                    &opts.hooks,
                                 )
                             },
                         );
                         let status = match result {
-                            Ok(()) => {
+                            Ok(after_warning) => {
+                                if let Some(message) = after_warning {
+                                    warn(ui, &mut report, message);
+                                }
                                 wt_removed += 1;
                                 if let Some(&bytes) = sizes.get(&wt.path) {
                                     freed_bytes += bytes;
@@ -1189,16 +1212,22 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                     continue;
                 }
                 if opts.dry_run {
-                    ui.dry_run(&match opts.delete_branch.as_deref() {
-                        Some(command) => format!(
-                            "Would delete local branch {} with `{command}`.",
-                            console::style(branch).for_stderr().cyan()
-                        ),
-                        None => format!(
-                            "Would delete local branch {}.",
-                            console::style(branch).for_stderr().cyan()
-                        ),
-                    });
+                    let name = console::style(branch).for_stderr().cyan();
+                    let step = match opts.delete_branch.as_deref() {
+                        Some(command) => {
+                            format!(
+                                "Would delete local branch {name} with {}.",
+                                styled_command(command)
+                            )
+                        }
+                        None => format!("Would delete local branch {name}."),
+                    };
+                    dry_run_steps(
+                        ui,
+                        opts.hooks.before_delete_branch.as_deref(),
+                        &step,
+                        opts.hooks.after_delete_branch.as_deref(),
+                    );
                     branch_status.insert(branch.clone(), ItemStatus::DryRun);
                     continue;
                 }
@@ -1208,17 +1237,21 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                     && wt_map.contains_key(branch)
                     && git.branch_exists(branch).is_ok_and(|exists| !exists);
                 let result = if removed_with_worktree {
-                    Ok(())
+                    Ok(None)
                 } else {
                     delete_branch(
                         git,
                         branch,
                         &expected_tips[branch],
                         opts.delete_branch.as_deref(),
+                        &opts.hooks,
                     )
                 };
                 match result {
-                    Ok(()) => {
+                    Ok(after_warning) => {
+                        if let Some(message) = after_warning {
+                            warn(ui, &mut report, message);
+                        }
                         total_deleted += 1;
                         branch_status.insert(branch.clone(), ItemStatus::Deleted);
                     }
@@ -1642,9 +1675,77 @@ fn format_too_small_skip_message(wt: &Worktree, min_size: Size) -> String {
 fn would_remove_worktree(path: &Path, command: Option<&str>) -> String {
     let path = console::style(tilde_path(path)).for_stderr().cyan();
     match command {
-        Some(command) => format!("Would remove worktree {path} with `{command}`."),
+        Some(command) => format!(
+            "Would remove worktree {path} with {}.",
+            styled_command(command)
+        ),
         None => format!("Would remove worktree {path}."),
     }
+}
+
+/// A configured command as a dry-run line shows it: coloured, not quoted.
+fn styled_command(command: &str) -> console::StyledObject<&str> {
+    console::style(command).for_stderr().cyan()
+}
+
+/// Print a dry-run preview as one line per command, in the order a real run
+/// starts them, so a preview shows every command that would run.
+fn dry_run_steps(ui: &Ui, before: Option<&str>, step: &str, after: Option<&str>) {
+    if let Some(command) = before {
+        ui.dry_run(&format!("Would run {}.", styled_command(command)));
+    }
+    ui.dry_run(step);
+    if let Some(command) = after {
+        ui.dry_run(&format!("Would run {}.", styled_command(command)));
+    }
+}
+
+/// Run a before-hook. A failure stops the deletion, because the user asked for
+/// the step to happen first and it did not.
+fn run_before_hook(
+    git: &Git,
+    setting: &str,
+    command: Option<&str>,
+    target: user_command::Target<'_>,
+) -> Result<()> {
+    let Some(command) = command else {
+        return Ok(());
+    };
+    user_command::run(
+        command,
+        Some(&git.main_worktree()?),
+        target,
+        git.is_verbose(),
+    )
+    .map_err(|err| {
+        err.context(
+            Message::new("the configured wipe.")
+                .text(setting)
+                .text(" hook failed, so nothing was deleted"),
+        )
+    })
+}
+
+/// Run an after-hook. The deletion cannot be undone, so a failure only
+/// produces a warning for the caller to show.
+fn run_after_hook(
+    git: &Git,
+    setting: &str,
+    command: Option<&str>,
+    target: user_command::Target<'_>,
+    what: &str,
+) -> Option<Message> {
+    let command = command?;
+    let result = git
+        .main_worktree()
+        .and_then(|dir| user_command::run(command, Some(&dir), target, git.is_verbose()));
+    result.err().map(|err| {
+        Message::new("the configured wipe.")
+            .text(setting)
+            .text(" hook failed after ")
+            .text(what)
+            .text(format!(" was deleted: {err}"))
+    })
 }
 
 /// Delete a local branch with the configured command, or with Git's checked deletion.
@@ -1653,28 +1754,52 @@ fn would_remove_worktree(path: &Path, command: Option<&str>) -> String {
 /// and its result is verified: a command that exits 0 without deleting the
 /// branch must not be reported as a deletion. It does not get the compare-and-swap
 /// of Git's own path, so it receives the analyzed commit as `GIT_WIPE_TIP`.
-fn delete_branch(git: &Git, branch: &str, tip: &str, command: Option<&str>) -> Result<()> {
-    let Some(command) = command else {
-        return git.branch_delete(branch, tip);
+fn delete_branch(
+    git: &Git,
+    branch: &str,
+    tip: &str,
+    command: Option<&str>,
+    hooks: &Hooks,
+) -> Result<Option<Message>> {
+    let target = user_command::Target {
+        branch: Some(branch),
+        tip: Some(tip),
+        ..Default::default()
     };
+    // The tip check comes first so that a hook never runs for a branch that is
+    // about to be left alone because it moved since analysis.
     git.check_branch_tip(branch, tip)?;
-    user_command::run(
-        command,
-        Some(&git.main_worktree()?),
-        user_command::Target {
-            branch: Some(branch),
-            tip: Some(tip),
-            ..Default::default()
-        },
-        git.is_verbose(),
+    run_before_hook(
+        git,
+        "beforeDeleteBranch",
+        hooks.before_delete_branch.as_deref(),
+        target,
     )?;
-    anyhow::ensure!(
-        !git.branch_exists(branch)?,
-        Message::new("the configured wipe.deleteBranch command succeeded but branch ")
-            .value(branch)
-            .text(" still exists")
-    );
-    Ok(())
+    if let Some(command) = command {
+        // A before-hook may have moved the branch; the command has no atomic check.
+        git.check_branch_tip(branch, tip)?;
+        user_command::run(
+            command,
+            Some(&git.main_worktree()?),
+            target,
+            git.is_verbose(),
+        )?;
+        anyhow::ensure!(
+            !git.branch_exists(branch)?,
+            Message::new("the configured wipe.deleteBranch command succeeded but branch ")
+                .value(branch)
+                .text(" still exists")
+        );
+    } else {
+        git.branch_delete(branch, tip)?;
+    }
+    Ok(run_after_hook(
+        git,
+        "afterDeleteBranch",
+        hooks.after_delete_branch.as_deref(),
+        target,
+        &format!("branch {branch}"),
+    ))
 }
 
 /// Remove a single worktree with the configured command, or with `git worktree remove`.
@@ -1682,6 +1807,8 @@ fn delete_branch(git: &Git, branch: &str, tip: &str, command: Option<&str>) -> R
 /// When `force` is true the removal must succeed despite untracked or uncommitted
 /// changes: Git gets `--force` and a command gets `GIT_WIPE_FORCE=1`. The command
 /// must leave the branch alone; its deletion is always a separate checked step.
+// Each argument is an independent decision made by the caller; a bundling struct would only rename them.
+#[allow(clippy::too_many_arguments)]
 fn remove_worktree(
     git: &Git,
     wt: &Worktree,
@@ -1690,7 +1817,8 @@ fn remove_worktree(
     ignore_locks: bool,
     orphan: bool,
     expected_tip: Option<(&str, &str)>,
-) -> Result<()> {
+    hooks: &Hooks,
+) -> Result<Option<Message>> {
     // Recheck immediately before automatic force: a prior clean scan is not authorization
     // to discard an edit made while the user was answering prompts.
     let force = if force {
@@ -1718,29 +1846,43 @@ fn remove_worktree(
     if let Some((branch, expected)) = expected_tip {
         git.check_branch_tip(branch, expected)?;
     }
-    let Some(command) = command else {
-        return git.worktree_remove(&wt.path, force);
+    let target = user_command::Target {
+        worktree: Some(&wt.path),
+        branch: wt.branch.as_deref(),
+        tip: expected_tip.map(|(_, tip)| tip),
+        force,
     };
-    // The command must not start inside the directory it deletes.
-    user_command::run(
-        command,
-        Some(&git.main_worktree()?),
-        user_command::Target {
-            worktree: Some(&wt.path),
-            branch: wt.branch.as_deref(),
-            tip: expected_tip.map(|(_, tip)| tip),
-            force,
-        },
-        git.is_verbose(),
+    run_before_hook(
+        git,
+        "beforeDeleteWorktree",
+        hooks.before_delete_worktree.as_deref(),
+        target,
     )?;
-    // A command that exits 0 without removing the worktree must not count as a removal.
-    anyhow::ensure!(
-        !wt.path.exists() && !git.worktree_list()?.iter().any(|w| w.path == wt.path),
-        Message::new("the configured wipe.deleteWorktree command succeeded but worktree ")
-            .value(wt.path.display())
-            .text(" still exists or is still registered with Git")
-    );
-    Ok(())
+    if let Some(command) = command {
+        // The command must not start inside the directory it deletes.
+        user_command::run(
+            command,
+            Some(&git.main_worktree()?),
+            target,
+            git.is_verbose(),
+        )?;
+        // A command that exits 0 without removing the worktree must not count as a removal.
+        anyhow::ensure!(
+            !wt.path.exists() && !git.worktree_list()?.iter().any(|w| w.path == wt.path),
+            Message::new("the configured wipe.deleteWorktree command succeeded but worktree ")
+                .value(wt.path.display())
+                .text(" still exists or is still registered with Git")
+        );
+    } else {
+        git.worktree_remove(&wt.path, force)?;
+    }
+    Ok(run_after_hook(
+        git,
+        "afterDeleteWorktree",
+        hooks.after_delete_worktree.as_deref(),
+        target,
+        &format!("worktree {}", wt.path.display()),
+    ))
 }
 
 #[cfg(test)]
@@ -1765,6 +1907,10 @@ mod tests {
             worktrunk: None,
             delete_worktree: None,
             delete_branch: None,
+            before_delete_worktree: None,
+            after_delete_worktree: None,
+            before_delete_branch: None,
+            after_delete_branch: None,
             effort: None,
             min_age: None,
             min_size: None,
@@ -1790,6 +1936,7 @@ mod tests {
             delete_gone: false,
             delete_worktree: None,
             delete_branch: None,
+            hooks: Hooks::default(),
             effort: Effort::Standard,
             min_age: MinAge::default(),
             min_size: Size::default(),
@@ -1814,7 +1961,9 @@ mod tests {
             .find(|wt| wt.branch.as_deref() == Some("feature/locked-wt"))
             .expect("fixture branch should have a registered worktree");
         std::fs::write(path.join("authored.txt"), "keep me")?;
-        assert!(remove_worktree(&git, &wt, None, false, true, false, None).is_err());
+        assert!(
+            remove_worktree(&git, &wt, None, false, true, false, None, &Hooks::default()).is_err()
+        );
         assert_eq!(
             std::fs::read_to_string(path.join("authored.txt"))?,
             "keep me"
@@ -1895,6 +2044,10 @@ mod tests {
             worktrunk: None,
             delete_worktree: None,
             delete_branch: None,
+            before_delete_worktree: None,
+            after_delete_worktree: None,
+            before_delete_branch: None,
+            after_delete_branch: None,
             effort: None,
             min_age: None,
             min_size: None,
@@ -1918,6 +2071,7 @@ mod tests {
             delete_gone: false,
             delete_worktree: None,
             delete_branch: None,
+            hooks: Hooks::default(),
             effort: Effort::Standard,
             min_age: MinAge::default(),
             min_size: Size::default(),
@@ -2254,6 +2408,10 @@ mod tests {
             worktrunk: None,
             delete_worktree: None,
             delete_branch: None,
+            before_delete_worktree: None,
+            after_delete_worktree: None,
+            before_delete_branch: None,
+            after_delete_branch: None,
             effort: None,
             min_age: None,
             min_size: None,
@@ -2274,6 +2432,10 @@ mod tests {
             worktrunk: None,
             delete_worktree: None,
             delete_branch: None,
+            before_delete_worktree: None,
+            after_delete_worktree: None,
+            before_delete_branch: None,
+            after_delete_branch: None,
             effort: None,
             min_age: None,
             min_size: None,
@@ -3665,6 +3827,185 @@ mod tests {
         let report = run(&git, &default_config(), &Ui::new(), &opts)?;
 
         assert_eq!(report.summary.errors, 0);
+        assert!(Path::new(&wt_path).exists());
+        assert!(git.branch_exists("feature/wt")?);
+        Ok(())
+    }
+
+    // ── Hooks ────────────────────────────────────────────────────────
+
+    /// A shell command that appends `label` and the worktree/branch variables to `log`.
+    #[cfg(unix)]
+    fn logging_hook(label: &str, log: &Path) -> String {
+        format!(
+            "printf '%s|%s|%s\\n' {label} \"${{GIT_WIPE_WORKTREE-}}\" \"${{GIT_WIPE_BRANCH-}}\" >> '{}'",
+            log.display()
+        )
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn worktree_hooks_run_around_git_own_removal_with_the_worktree_environment() -> Result<()> {
+        let (dir, git, wt_path) = crate::test_helpers::init_repo_with_worktree()?;
+        let log = dir.path().parent().unwrap().join("hooks-order.log");
+        let _ = std::fs::remove_file(&log);
+        let mut opts = opts_yes_skip_network();
+        opts.hooks.before_delete_worktree = Some(logging_hook("before", &log));
+        opts.hooks.after_delete_worktree = Some(logging_hook("after", &log));
+
+        let report = run(&git, &default_config(), &Ui::new(), &opts)?;
+
+        assert_eq!(report.summary.errors, 0, "{:?}", report.errors);
+        assert!(!Path::new(&wt_path).exists());
+        let logged = std::fs::read_to_string(&log)?;
+        let _ = std::fs::remove_file(&log);
+        let lines: Vec<_> = logged.lines().collect();
+        assert_eq!(lines.len(), 2, "{logged}");
+        assert!(
+            lines[0].starts_with("before|") && lines[0].ends_with("|feature/wt"),
+            "{logged}"
+        );
+        assert!(
+            lines[1].starts_with("after|") && lines[1].contains(wt_path.as_str()),
+            "{logged}"
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failing_before_hook_leaves_the_worktree_and_its_branch_in_place() -> Result<()> {
+        let (_dir, git, wt_path) = crate::test_helpers::init_repo_with_worktree()?;
+        let mut opts = opts_yes_skip_network();
+        opts.hooks.before_delete_worktree = Some("echo refused >&2; exit 1".to_string());
+
+        let report = run(&git, &default_config(), &Ui::new(), &opts)?;
+
+        assert!(report.summary.errors >= 1);
+        assert_eq!(report.summary.worktrees_removed, 0);
+        assert!(Path::new(&wt_path).exists());
+        // Git refuses to delete a branch that is still checked out, so it stays too.
+        assert!(git.branch_exists("feature/wt")?);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failing_after_hook_warns_and_the_worktree_still_counts_as_removed() -> Result<()> {
+        let (_dir, git, wt_path) = crate::test_helpers::init_repo_with_worktree()?;
+        let mut opts = opts_yes_skip_network();
+        opts.hooks.after_delete_worktree = Some("echo late >&2; exit 1".to_string());
+
+        let report = run(&git, &default_config(), &Ui::new(), &opts)?;
+
+        assert_eq!(report.summary.errors, 0, "{:?}", report.errors);
+        assert_eq!(report.summary.worktrees_removed, 1);
+        assert!(!Path::new(&wt_path).exists());
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("afterDeleteWorktree")),
+            "{:?}",
+            report.warnings
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn worktree_hooks_also_wrap_a_configured_delete_worktree_command() -> Result<()> {
+        let (dir, git, wt_path) = crate::test_helpers::init_repo_with_worktree()?;
+        let log = dir.path().parent().unwrap().join("hooks-command.log");
+        let _ = std::fs::remove_file(&log);
+        let mut opts = opts_yes_skip_network();
+        opts.delete_worktree = Some("git worktree remove \"$GIT_WIPE_WORKTREE\"".to_string());
+        opts.hooks.before_delete_worktree = Some(logging_hook("before", &log));
+        opts.hooks.after_delete_worktree = Some(logging_hook("after", &log));
+
+        let report = run(&git, &default_config(), &Ui::new(), &opts)?;
+
+        assert_eq!(report.summary.errors, 0, "{:?}", report.errors);
+        assert!(!Path::new(&wt_path).exists());
+        let logged = std::fs::read_to_string(&log)?;
+        let _ = std::fs::remove_file(&log);
+        assert_eq!(logged.lines().count(), 2, "{logged}");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn branch_hooks_run_around_the_checked_deletion_with_the_branch_environment() -> Result<()> {
+        let (dir, git) = crate::test_helpers::init_repo_with_branches()?;
+        let log = dir.path().parent().unwrap().join("hooks-branch.log");
+        let _ = std::fs::remove_file(&log);
+        let mut opts = opts_yes_skip_network();
+        opts.hooks.before_delete_branch = Some(logging_hook("before", &log));
+        opts.hooks.after_delete_branch = Some(logging_hook("after", &log));
+
+        let report = run(&git, &default_config(), &Ui::new(), &opts)?;
+
+        assert_eq!(report.summary.errors, 0, "{:?}", report.errors);
+        assert!(!git.branch_exists("feature/done")?);
+        let logged = std::fs::read_to_string(&log)?;
+        let _ = std::fs::remove_file(&log);
+        assert_eq!(logged, "before||feature/done\nafter||feature/done\n");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failing_before_branch_hook_keeps_the_branch() -> Result<()> {
+        let (_dir, git) = crate::test_helpers::init_repo_with_branches()?;
+        let mut opts = opts_yes_skip_network();
+        opts.hooks.before_delete_branch = Some("exit 1".to_string());
+
+        let report = run(&git, &default_config(), &Ui::new(), &opts)?;
+
+        assert_eq!(report.summary.errors, 1);
+        assert!(git.branch_exists("feature/done")?);
+        assert_eq!(report.local.branches[0].status, ItemStatus::Failed);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failing_after_branch_hook_warns_and_the_branch_still_counts_as_deleted() -> Result<()> {
+        let (_dir, git) = crate::test_helpers::init_repo_with_branches()?;
+        let mut opts = opts_yes_skip_network();
+        opts.hooks.after_delete_branch = Some("exit 1".to_string());
+
+        let report = run(&git, &default_config(), &Ui::new(), &opts)?;
+
+        assert_eq!(report.summary.errors, 0, "{:?}", report.errors);
+        assert!(!git.branch_exists("feature/done")?);
+        assert_eq!(report.local.branches[0].status, ItemStatus::Deleted);
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("afterDeleteBranch"))
+        );
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dry_run_never_runs_the_hooks() -> Result<()> {
+        let (_dir, git, wt_path) = crate::test_helpers::init_repo_with_worktree()?;
+        let mut opts = opts_yes_skip_network();
+        opts.dry_run = true;
+        opts.hooks = Hooks {
+            before_delete_worktree: Some("exit 1".to_string()),
+            after_delete_worktree: Some("exit 1".to_string()),
+            before_delete_branch: Some("exit 1".to_string()),
+            after_delete_branch: Some("exit 1".to_string()),
+        };
+
+        let report = run(&git, &default_config(), &Ui::new(), &opts)?;
+
+        assert_eq!(report.summary.errors, 0);
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
         assert!(Path::new(&wt_path).exists());
         assert!(git.branch_exists("feature/wt")?);
         Ok(())

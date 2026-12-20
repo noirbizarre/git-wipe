@@ -383,6 +383,15 @@ fn handle_config_command(
                         .unwrap_or("(default: checked deletion by git-wipe)"),
                 );
 
+                for (label, hook) in [
+                    ("before delete worktree", &cfg.before_delete_worktree),
+                    ("after delete worktree", &cfg.after_delete_worktree),
+                    ("before delete branch", &cfg.before_delete_branch),
+                    ("after delete branch", &cfg.after_delete_branch),
+                ] {
+                    ui.field(label, hook.as_deref().unwrap_or("(none)"));
+                }
+
                 if let Some(worktrunk) = cfg.worktrunk {
                     ui.field(
                         "worktrunk (deprecated)",
@@ -554,6 +563,10 @@ fn load_config_report(git: &git::Git, scope: git::ConfigReadScope) -> Result<rep
         worktrunk: cfg.as_ref().and_then(|c| c.worktrunk),
         delete_worktree: cfg.as_ref().and_then(|c| c.delete_worktree.clone()),
         delete_branch: cfg.as_ref().and_then(|c| c.delete_branch.clone()),
+        before_delete_worktree: cfg.as_ref().and_then(|c| c.before_delete_worktree.clone()),
+        after_delete_worktree: cfg.as_ref().and_then(|c| c.after_delete_worktree.clone()),
+        before_delete_branch: cfg.as_ref().and_then(|c| c.before_delete_branch.clone()),
+        after_delete_branch: cfg.as_ref().and_then(|c| c.after_delete_branch.clone()),
         forge: cfg.as_ref().and_then(|c| c.forge),
         forge_repos: cfg.as_ref().and_then(|c| c.forge_repos.clone()),
     })
@@ -645,6 +658,12 @@ fn handle_clean(git: &git::Git, ui: &ui::Ui, cli: &Cli) -> Result<()> {
         delete_gone: cli.delete_gone,
         delete_worktree,
         delete_branch: cfg.delete_branch.clone(),
+        hooks: cleaner::Hooks {
+            before_delete_worktree: cfg.before_delete_worktree.clone(),
+            after_delete_worktree: cfg.after_delete_worktree.clone(),
+            before_delete_branch: cfg.before_delete_branch.clone(),
+            after_delete_branch: cfg.after_delete_branch.clone(),
+        },
         effort,
         min_age,
         min_size,
@@ -751,12 +770,18 @@ fn resolve_delete_worktree(ui: &ui::Ui, cfg: &config::Config) -> Option<String> 
     match (cfg.worktrunk, &cfg.delete_worktree) {
         (None, command) => command.clone(),
         (Some(true), None) => {
-            ui.warning(&format!(
-                "wipe.worktrunk is deprecated and will be removed. It currently runs \
-                 wipe.deleteWorktree = `{}`. Run `git wipe setup` to store that command, \
-                 or see the README for the recipe.",
-                user_command::WORKTRUNK_RECIPE
-            ));
+            ui.warning(
+                &message::Message::new(
+                    "wipe.worktrunk is deprecated and will be removed. It currently runs \
+                     wipe.deleteWorktree = ",
+                )
+                .value(user_command::WORKTRUNK_RECIPE)
+                .text(
+                    ". Run `git wipe setup` to store that command, \
+                     or see the README for the recipe.",
+                )
+                .terminal(),
+            );
             Some(user_command::WORKTRUNK_RECIPE.to_string())
         }
         (Some(value), command) => {
