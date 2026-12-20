@@ -525,7 +525,7 @@ They run around git-wipe's own deletion and around a `deleteWorktree` or `delete
 - An after-hook runs once the deletion has succeeded. If it fails, git-wipe prints a warning, because the deletion
   cannot be undone, and still counts the deletion as done.
 - When a `deleteWorktree` command deletes the branch itself, the branch hooks do not run for that branch.
-- `--dry-run` names the hooks on the line for each deletion and does not run them.
+- `--dry-run` prints one line per hook, before and after the line for the deletion, and does not run them.
 - Hooks run the way `deleteWorktree` does: through `sh -c`, from the main worktree, with standard input closed, and
   with the same trust as Git aliases and hooks.
 

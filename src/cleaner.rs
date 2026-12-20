@@ -990,12 +990,16 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                             }
                         }
                         if opts.dry_run {
-                            ui.dry_run(&would_remove_worktree(
-                                &wt.path,
-                                opts.delete_worktree.as_deref(),
+                            dry_run_steps(
+                                ui,
                                 opts.hooks.before_delete_worktree.as_deref(),
+                                &would_remove_worktree(&wt.path, opts.delete_worktree.as_deref()),
                                 opts.hooks.after_delete_worktree.as_deref(),
-                            ));
+                                &format!(
+                                    "removing worktree {}",
+                                    console::style(tilde_path(&wt.path)).for_stderr().cyan()
+                                ),
+                            );
                             report.local.worktrees.push(WorktreeEntry {
                                 path: path_string(&wt.path),
                                 branch: Some(branch.clone()),
@@ -1118,12 +1122,16 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                         }
                     }
                     if opts.dry_run {
-                        ui.dry_run(&would_remove_worktree(
-                            &wt.path,
-                            opts.delete_worktree.as_deref(),
+                        dry_run_steps(
+                            ui,
                             opts.hooks.before_delete_worktree.as_deref(),
+                            &would_remove_worktree(&wt.path, opts.delete_worktree.as_deref()),
                             opts.hooks.after_delete_worktree.as_deref(),
-                        ));
+                            &format!(
+                                "removing worktree {}",
+                                console::style(tilde_path(&wt.path)).for_stderr().cyan()
+                            ),
+                        );
                         report.local.worktrees.push(WorktreeEntry {
                             path: path_string(&wt.path),
                             branch: wt.branch.clone(),
@@ -1213,17 +1221,19 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                 }
                 if opts.dry_run {
                     let name = console::style(branch).for_stderr().cyan();
-                    let mut line = match opts.delete_branch.as_deref() {
+                    let step = match opts.delete_branch.as_deref() {
                         Some(command) => {
                             format!("Would delete local branch {name} with `{command}`.")
                         }
                         None => format!("Would delete local branch {name}."),
                     };
-                    line.push_str(&hooks_suffix(
+                    dry_run_steps(
+                        ui,
                         opts.hooks.before_delete_branch.as_deref(),
+                        &step,
                         opts.hooks.after_delete_branch.as_deref(),
-                    ));
-                    ui.dry_run(&line);
+                        &format!("deleting branch {name}"),
+                    );
                     branch_status.insert(branch.clone(), ItemStatus::DryRun);
                     continue;
                 }
@@ -1668,32 +1678,26 @@ fn format_too_small_skip_message(wt: &Worktree, min_size: Size) -> String {
 }
 
 /// The dry-run line for a worktree removal.
-fn would_remove_worktree(
-    path: &Path,
-    command: Option<&str>,
-    before: Option<&str>,
-    after: Option<&str>,
-) -> String {
+fn would_remove_worktree(path: &Path, command: Option<&str>) -> String {
     let path = console::style(tilde_path(path)).for_stderr().cyan();
-    let mut line = match command {
+    match command {
         Some(command) => format!("Would remove worktree {path} with `{command}`."),
         None => format!("Would remove worktree {path}."),
-    };
-    line.push_str(&hooks_suffix(before, after));
-    line
+    }
 }
 
-/// The part of a dry-run line that names the hooks, so a preview shows every
-/// command a real run would start.
-fn hooks_suffix(before: Option<&str>, after: Option<&str>) -> String {
-    let mut out = String::new();
+/// Print a dry-run preview as one line per command, in the order a real run
+/// starts them, so a preview shows every command that would run.
+///
+/// `what` completes "before …" and "after …", for example `removing worktree X`.
+fn dry_run_steps(ui: &Ui, before: Option<&str>, step: &str, after: Option<&str>, what: &str) {
     if let Some(command) = before {
-        out.push_str(&format!(" Would run `{command}` before."));
+        ui.dry_run(&format!("Would run `{command}` before {what}."));
     }
+    ui.dry_run(step);
     if let Some(command) = after {
-        out.push_str(&format!(" Would run `{command}` after."));
+        ui.dry_run(&format!("Would run `{command}` after {what}."));
     }
-    out
 }
 
 /// Run a before-hook. A failure stops the deletion, because the user asked for
