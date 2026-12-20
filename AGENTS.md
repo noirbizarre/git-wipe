@@ -20,13 +20,31 @@ checks is a comment, and it will be violated.
 
 ```text
 src/
-├── lib.rs      the library surface
-├── main.rs     the git-wipe binary
-├── cli.rs      argument types only
-└── error.rs    the crate's error type
+├── main.rs         the git-wipe binary: command dispatch and error rendering
+├── cli.rs          flags, subcommands, help text, and the resolution of their arguments
+├── config.rs       the [wipe] git config section and the first-run setup wizard
+├── cleaner.rs      the cleanup workflow: fetch, fast-forward, delete what is merged
+├── branches.rs     branch classification and merge detection
+├── worktrees.rs    discovery of linked worktrees, including orphans
+├── status.rs       read-only inventory behind `git wipe status`
+├── git.rs          the typed wrapper every git invocation goes through
+├── forge/          forge-backed merge detection (GitHub, GitLab, Gitea, Forgejo)
+├── user_command.rs configured deletion commands and hooks
+├── process.rs      cwd protection for worktrees
+├── pid.rs          liveness of the pid in a worktree lock reason
+├── message.rs      error and warning text with highlighted values
+├── ui.rs           terminal output and prompts
+├── report.rs       machine-readable `--json` output
+├── duration.rs     values accepted by `--min-age`
+├── size.rs         values accepted by `--min-size`
+├── parallel.rs     a parallel map over a work queue
+├── test_helpers.rs temporary git repositories for tests
+├── lib.rs          the library: template scaffolding only
+└── error.rs        the library's error type
 ```
 
-Dependencies point inward. Nothing in the library knows a command exists.
+The cleanup engine lives in the binary's modules. The library exposes none of it,
+and the integration tests in `tests/` exercise the binary.
 
 ## Style
 
