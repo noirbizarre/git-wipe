@@ -63,6 +63,8 @@ profile/target options.
 
 | Command | What it does |
 |---|---|
+| `mise default` | Format, lint, build and test |
+| `mise setup` | Install the binary, man pages and zsh completions locally |
 | `mise build` | Build the project |
 | `mise cli` | Run `git-wipe` from source (passes flags through) |
 | `mise man` | Collect the generated man page and shell completions into `dist/` |
@@ -79,6 +81,10 @@ profile/target options.
 | `mise ci` | `check` |
 | `mise changelog` | Preview the changelog for unreleased commits |
 | `mise release` | Show the version the next release would take |
+| `mise ship:validate` | Check the release setup against what gh-ship requires |
+| `mise demo` | Record the README demo in a disposable local repository |
+| `mise logo` | Flatten the wordmark source into `docs/images/logo.svg` |
+| `mise social` | Render the GitHub social preview image |
 | `mise tpl:update` | Bring the rendered template ref up to date |
 | `mise tpl:diff` | Show what merging the template would change |
 | `mise tpl:merge` | Merge the updated rendered template |
