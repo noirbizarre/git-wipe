@@ -1,6 +1,7 @@
 //! Runs the commands users configure in place of git-wipe's own deletions.
 //!
-//! `wipe.deleteWorktree` and `wipe.deleteBranch` hold a shell command. The
+//! `wipe.deleteWorktree` and `wipe.deleteBranch` hold a shell command, and so do
+//! the four `before…`/`after…` hook settings that run around a deletion. The
 //! command receives what it needs through `GIT_WIPE_*` environment variables
 //! rather than a template: no quoting or escaping rules to learn, and a path
 //! that is not valid UTF-8 still arrives intact on Unix.

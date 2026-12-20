@@ -244,6 +244,45 @@ fn delete_commands_are_configured_in_any_case_and_must_not_be_empty() {
         .stderr(predicate::str::contains("use a shell command"));
 }
 
+#[test]
+fn hook_settings_are_configured_in_any_case_and_must_not_be_empty() {
+    let dir = init_repo();
+    configure(&dir);
+    for (key, target, field) in [
+        (
+            "beforeDeleteWorktree",
+            "wipe.beforedeleteworktree",
+            "before_delete_worktree",
+        ),
+        (
+            "AFTERDELETEWORKTREE",
+            "wipe.afterdeleteworktree",
+            "after_delete_worktree",
+        ),
+        (
+            "beforeDeleteBranch",
+            "wipe.beforedeletebranch",
+            "before_delete_branch",
+        ),
+        (
+            "afterDeleteBranch",
+            "wipe.afterdeletebranch",
+            "after_delete_branch",
+        ),
+    ] {
+        let doc = json_output(&dir, &["config", "set", key, "echo hi", "--json"]);
+        assert_eq!(doc["target"], target, "{doc}");
+        let list = json_output(&dir, &["config", "list", "--json"]);
+        assert_eq!(list[field], "echo hi", "{list}");
+        Command::new(assert_cmd::cargo::cargo_bin!("git-wipe"))
+            .current_dir(dir.path())
+            .args(["config", "set", key, "  "])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("use a shell command"));
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
 mod busy_worktrees {
     use super::*;
@@ -4517,7 +4556,15 @@ fn config_list_json_reports_values() {
         doc["remotes"].is_null(),
         "no configured remote means all remotes"
     );
-    for key in ["worktrunk", "delete_worktree", "delete_branch"] {
+    for key in [
+        "worktrunk",
+        "delete_worktree",
+        "delete_branch",
+        "before_delete_worktree",
+        "after_delete_worktree",
+        "before_delete_branch",
+        "after_delete_branch",
+    ] {
         assert!(doc[key].is_null(), "unset {key} means the built-in default");
     }
 }

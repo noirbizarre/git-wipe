@@ -388,6 +388,14 @@ pub struct ConfigReport {
     pub delete_worktree: Option<String>,
     /// `null` means git-wipe's own checked branch deletion.
     pub delete_branch: Option<String>,
+    /// `null` means no command runs before a worktree is removed.
+    pub before_delete_worktree: Option<String>,
+    /// `null` means no command runs after a worktree is removed.
+    pub after_delete_worktree: Option<String>,
+    /// `null` means no command runs before a local branch is deleted.
+    pub before_delete_branch: Option<String>,
+    /// `null` means no command runs after a local branch is deleted.
+    pub after_delete_branch: Option<String>,
     /// `null` means "off".
     pub forge: Option<ForgeSetting>,
     /// `null` means infer repositories from protected branch tracking.
@@ -619,6 +627,10 @@ mod tests {
                 worktrunk: None,
                 delete_worktree: None,
                 delete_branch: None,
+                before_delete_worktree: None,
+                after_delete_worktree: None,
+                before_delete_branch: None,
+                after_delete_branch: None,
                 forge: None,
                 forge_repos: None,
                 effort: None,
@@ -646,6 +658,10 @@ mod tests {
             worktrunk: Some(true),
             delete_worktree: None,
             delete_branch: None,
+            before_delete_worktree: None,
+            after_delete_worktree: None,
+            before_delete_branch: None,
+            after_delete_branch: None,
             forge: Some(ForgeSetting::Auto),
             forge_repos: None,
             min_age: None,

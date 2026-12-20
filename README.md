@@ -454,6 +454,10 @@ The stored configuration looks like:
 | `forgeRepo` | multi-value | Remote names or repository URLs to query for merged or closed requests. Omit to infer from protected branches' tracking remotes; repeat `--forge-repo` to override the list |
 | `deleteWorktree` | shell command | Command that removes a worktree instead of `git worktree remove`. Defaults to Git's own removal (see [Custom deletion commands](#custom-deletion-commands)) |
 | `deleteBranch` | shell command | Command that deletes a local branch instead of git-wipe's own checked deletion. Defaults to the built-in deletion |
+| `beforeDeleteWorktree` | shell command | Command that runs before each worktree is removed. A failure skips that worktree (see [Hooks](#hooks-around-a-deletion)) |
+| `afterDeleteWorktree` | shell command | Command that runs after each worktree is removed. A failure prints a warning |
+| `beforeDeleteBranch` | shell command | Command that runs before each local branch is deleted. A failure skips that branch |
+| `afterDeleteBranch` | shell command | Command that runs after each local branch is deleted. A failure prints a warning |
 | `worktrunk` | bool | Deprecated; replaced by `deleteWorktree` (see [Migrating from `wipe.worktrunk`](#migrating-from-wipeworktrunk)) |
 | `ignoreLocks` | bool | Ignore dependency lock-file changes when classifying dirtiness. Defaults to `true`; `--no-ignore-locks` disables it for cleanup and `status` |
 | `checkBusy` | bool | Protect worktrees used by live processes and show `busy` in `status`. Defaults to `true`; `--check-busy` / `--no-check-busy` override it |
@@ -506,6 +510,30 @@ Things to know:
 - The commands are stored in Git configuration and run as shell commands, with the same trust as Git aliases and hooks.
   Only use them from configuration you control.
 
+<a id="hooks-around-a-deletion"></a>
+
+#### Hooks around a deletion
+
+To add one step without replacing the deletion, set a hook. Four optional settings hold a shell command each:
+`wipe.beforeDeleteWorktree`, `wipe.afterDeleteWorktree`, `wipe.beforeDeleteBranch` and `wipe.afterDeleteBranch`.
+They run around git-wipe's own deletion and around a `deleteWorktree` or `deleteBranch` command alike.
+
+- A worktree hook receives the same variables as `deleteWorktree`: `GIT_WIPE_WORKTREE`, `GIT_WIPE_BRANCH`,
+  `GIT_WIPE_TIP` and `GIT_WIPE_FORCE`. A branch hook receives `GIT_WIPE_BRANCH` and `GIT_WIPE_TIP`.
+- A before-hook runs after git-wipe has confirmed that the worktree or branch is unchanged since analysis. If it
+  fails, that worktree or branch is not deleted and the failure is reported like any failed deletion.
+- An after-hook runs once the deletion has succeeded. If it fails, git-wipe prints a warning, because the deletion
+  cannot be undone, and still counts the deletion as done.
+- When a `deleteWorktree` command deletes the branch itself, the branch hooks do not run for that branch.
+- `--dry-run` names the hooks on the line for each deletion and does not run them.
+- Hooks run the way `deleteWorktree` does: through `sh -c`, from the main worktree, with standard input closed, and
+  with the same trust as Git aliases and hooks.
+
+```sh
+git wipe config set beforeDeleteWorktree './scripts/before-remove "$GIT_WIPE_WORKTREE"'
+git wipe config set afterDeleteWorktree './scripts/after-remove "$GIT_WIPE_WORKTREE"'
+```
+
 <a id="recipe-worktrunk"></a>
 
 #### Recipe: worktrunk
@@ -520,9 +548,11 @@ git wipe config set deleteWorktree \
   'wt remove "${GIT_WIPE_BRANCH:-$GIT_WIPE_WORKTREE}" --foreground --yes --no-delete-branch ${GIT_WIPE_FORCE:+--force}'
 ```
 
-#### Recipe: a script with before and after steps
+#### Recipe: a script that replaces the removal
 
-A script can run any steps around the removal. It must not delete the branch, and it must accept a worktree without a branch:
+A script replaces the removal when it needs full control, for example to run the steps in one shell. To add a step
+around git-wipe's own removal, use the [hooks](#hooks-around-a-deletion) instead. The script must not delete the
+branch, and it must accept a worktree without a branch:
 
 ```sh
 #!/bin/sh
@@ -538,8 +568,6 @@ git wipe config set deleteWorktree ./scripts/remove-worktree
 
 A task runner works the same way, as long as the task accepts the worktree path (`GIT_WIPE_WORKTREE`) for worktrees
 without a branch, forces the removal when `GIT_WIPE_FORCE` is set, and keeps the branch.
-
-Dedicated before and after settings are not available. See [issue #145](https://github.com/noirbizarre/git-wipe/issues/145).
 
 #### Migrating from `wipe.worktrunk`
 

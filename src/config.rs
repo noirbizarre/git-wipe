@@ -81,6 +81,16 @@ pub fn validate_value(key: &str, value: &str) -> Result<()> {
                 "use a shell command; unset the key to use Git's own deletion"
             );
         }
+        "beforedeleteworktree"
+        | "afterdeleteworktree"
+        | "beforedeletebranch"
+        | "afterdeletebranch" => {
+            // An empty hook would silently do nothing, which hides a typo.
+            anyhow::ensure!(
+                !value.trim().is_empty(),
+                "use a shell command; unset the key to run no hook"
+            );
+        }
         "forgerepo" => {
             anyhow::ensure!(
                 !value.trim().is_empty() && !value.chars().any(char::is_whitespace),
@@ -116,7 +126,8 @@ pub fn validate_value(key: &str, value: &str) -> Result<()> {
                 .value(key)
                 .text(
                     ", expected one of: protected, ignore, remote, deleteWorktree, \
-             deleteBranch, worktrunk (deprecated), noRemote, ignoreLocks, checkBusy, effort, minAge, \
+             deleteBranch, beforeDeleteWorktree, afterDeleteWorktree, beforeDeleteBranch, \
+             afterDeleteBranch, worktrunk (deprecated), noRemote, ignoreLocks, checkBusy, effort, minAge, \
              minSize, jobs, forge, forgeRepo",
                 )
                 .into());
@@ -158,6 +169,10 @@ pub fn normalize_key(key: &str) -> Result<String> {
                 | "forgerepo"
                 | "deleteworktree"
                 | "deletebranch"
+                | "beforedeleteworktree"
+                | "afterdeleteworktree"
+                | "beforedeletebranch"
+                | "afterdeletebranch"
                 | "worktrunk"
                 | "noremote"
                 | "ignorelocks"
@@ -221,6 +236,14 @@ pub struct Config {
     /// Shell command that deletes a local branch instead of Git's checked deletion.
     /// `None` uses Git.
     pub delete_branch: Option<String>,
+    /// Shell command that runs before a worktree is removed. `None` runs nothing.
+    pub before_delete_worktree: Option<String>,
+    /// Shell command that runs after a worktree is removed. `None` runs nothing.
+    pub after_delete_worktree: Option<String>,
+    /// Shell command that runs before a local branch is deleted. `None` runs nothing.
+    pub before_delete_branch: Option<String>,
+    /// Shell command that runs after a local branch is deleted. `None` runs nothing.
+    pub after_delete_branch: Option<String>,
     /// How thorough merge detection should be.
     /// `None` means use [`Effort::default`].
     pub effort: Option<Effort>,
@@ -259,6 +282,10 @@ impl Default for Config {
             worktrunk: None,
             delete_worktree: None,
             delete_branch: None,
+            before_delete_worktree: None,
+            after_delete_worktree: None,
+            before_delete_branch: None,
+            after_delete_branch: None,
             effort: None,
             min_age: None,
             min_size: None,
@@ -313,9 +340,21 @@ impl Config {
 
         let delete_worktree = git.config_get_scoped(&format!("{SECTION}.deleteworktree"), scope)?;
         let delete_branch = git.config_get_scoped(&format!("{SECTION}.deletebranch"), scope)?;
+        let before_delete_worktree =
+            git.config_get_scoped(&format!("{SECTION}.beforedeleteworktree"), scope)?;
+        let after_delete_worktree =
+            git.config_get_scoped(&format!("{SECTION}.afterdeleteworktree"), scope)?;
+        let before_delete_branch =
+            git.config_get_scoped(&format!("{SECTION}.beforedeletebranch"), scope)?;
+        let after_delete_branch =
+            git.config_get_scoped(&format!("{SECTION}.afterdeletebranch"), scope)?;
         for (key, value) in [
             ("deleteWorktree", &delete_worktree),
             ("deleteBranch", &delete_branch),
+            ("beforeDeleteWorktree", &before_delete_worktree),
+            ("afterDeleteWorktree", &after_delete_worktree),
+            ("beforeDeleteBranch", &before_delete_branch),
+            ("afterDeleteBranch", &after_delete_branch),
         ] {
             if let Some(value) = value {
                 validate_value(&key.to_ascii_lowercase(), value)
@@ -366,6 +405,10 @@ impl Config {
             worktrunk,
             delete_worktree,
             delete_branch,
+            before_delete_worktree,
+            after_delete_worktree,
+            before_delete_branch,
+            after_delete_branch,
             effort,
             min_age,
             min_size,
@@ -432,6 +475,10 @@ impl Config {
         for (key, value) in [
             ("deleteworktree", &self.delete_worktree),
             ("deletebranch", &self.delete_branch),
+            ("beforedeleteworktree", &self.before_delete_worktree),
+            ("afterdeleteworktree", &self.after_delete_worktree),
+            ("beforedeletebranch", &self.before_delete_branch),
+            ("afterdeletebranch", &self.after_delete_branch),
         ] {
             match value {
                 Some(command) => git.config_set(&format!("{SECTION}.{key}"), command)?,
@@ -660,6 +707,19 @@ impl Config {
             worktrunk,
             delete_worktree,
             delete_branch: existing.as_ref().and_then(|c| c.delete_branch.clone()),
+            // Setup does not ask about hooks; whatever was stored is kept.
+            before_delete_worktree: existing
+                .as_ref()
+                .and_then(|c| c.before_delete_worktree.clone()),
+            after_delete_worktree: existing
+                .as_ref()
+                .and_then(|c| c.after_delete_worktree.clone()),
+            before_delete_branch: existing
+                .as_ref()
+                .and_then(|c| c.before_delete_branch.clone()),
+            after_delete_branch: existing
+                .as_ref()
+                .and_then(|c| c.after_delete_branch.clone()),
             ignore_locks: existing.as_ref().and_then(|c| c.ignore_locks),
             check_busy: existing.as_ref().and_then(|c| c.check_busy),
             effort: existing.as_ref().and_then(|c| c.effort),
@@ -1141,6 +1201,10 @@ mod tests {
             worktrunk: None,
             delete_worktree: None,
             delete_branch: None,
+            before_delete_worktree: None,
+            after_delete_worktree: None,
+            before_delete_branch: None,
+            after_delete_branch: None,
             ignore_locks: None,
             check_busy: None,
             effort: None,
@@ -1171,6 +1235,10 @@ mod tests {
             worktrunk: None,
             delete_worktree: None,
             delete_branch: None,
+            before_delete_worktree: None,
+            after_delete_worktree: None,
+            before_delete_branch: None,
+            after_delete_branch: None,
             ignore_locks: None,
             check_busy: None,
             effort: None,
@@ -1224,6 +1292,10 @@ mod tests {
             worktrunk: None,
             delete_worktree: None,
             delete_branch: None,
+            before_delete_worktree: None,
+            after_delete_worktree: None,
+            before_delete_branch: None,
+            after_delete_branch: None,
             ignore_locks: None,
             check_busy: None,
             effort: None,
@@ -1252,6 +1324,10 @@ mod tests {
             worktrunk: None,
             delete_worktree: None,
             delete_branch: None,
+            before_delete_worktree: None,
+            after_delete_worktree: None,
+            before_delete_branch: None,
+            after_delete_branch: None,
             ignore_locks: None,
             check_busy: None,
             effort: None,
@@ -1280,6 +1356,10 @@ mod tests {
             worktrunk: None,
             delete_worktree: None,
             delete_branch: None,
+            before_delete_worktree: None,
+            after_delete_worktree: None,
+            before_delete_branch: None,
+            after_delete_branch: None,
             ignore_locks: None,
             check_busy: None,
             effort: None,
@@ -1299,6 +1379,10 @@ mod tests {
             worktrunk: None,
             delete_worktree: None,
             delete_branch: None,
+            before_delete_worktree: None,
+            after_delete_worktree: None,
+            before_delete_branch: None,
+            after_delete_branch: None,
             ignore_locks: None,
             check_busy: None,
             effort: None,
@@ -1327,6 +1411,10 @@ mod tests {
             worktrunk: Some(true),
             delete_worktree: None,
             delete_branch: None,
+            before_delete_worktree: None,
+            after_delete_worktree: None,
+            before_delete_branch: None,
+            after_delete_branch: None,
             ignore_locks: None,
             check_busy: None,
             effort: None,
@@ -1346,6 +1434,10 @@ mod tests {
             worktrunk: Some(false),
             delete_worktree: None,
             delete_branch: None,
+            before_delete_worktree: None,
+            after_delete_worktree: None,
+            before_delete_branch: None,
+            after_delete_branch: None,
             ignore_locks: None,
             check_busy: None,
             effort: None,
@@ -1435,6 +1527,34 @@ mod tests {
                 .min_size
                 .is_none()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn hooks_roundtrip_and_unsetting_them_removes_the_keys() -> Result<()> {
+        let (_dir, git) = crate::test_helpers::init_repo()?;
+
+        let config = Config {
+            before_delete_worktree: Some("./before-wt".into()),
+            after_delete_worktree: Some("./after-wt".into()),
+            before_delete_branch: Some("./before-branch".into()),
+            after_delete_branch: Some("./after-branch".into()),
+            ..Config::default()
+        };
+        config.save(&git)?;
+        let loaded = Config::try_load(&git)?.expect("saved");
+        assert_eq!(loaded.before_delete_worktree, config.before_delete_worktree);
+        assert_eq!(loaded.after_delete_worktree, config.after_delete_worktree);
+        assert_eq!(loaded.before_delete_branch, config.before_delete_branch);
+        assert_eq!(loaded.after_delete_branch, config.after_delete_branch);
+
+        Config::default().save(&git)?;
+        let loaded = Config::try_load(&git)?.expect("saved");
+        assert!(loaded.before_delete_worktree.is_none() && loaded.after_delete_branch.is_none());
+
+        // A blank stored hook would silently do nothing, so loading refuses it.
+        git.config_set(&format!("{SECTION}.beforedeletebranch"), "  ")?;
+        assert!(Config::try_load(&git).is_err());
         Ok(())
     }
 
@@ -1551,6 +1671,10 @@ mod tests {
             worktrunk: Some(true),
             delete_worktree: None,
             delete_branch: None,
+            before_delete_worktree: None,
+            after_delete_worktree: None,
+            before_delete_branch: None,
+            after_delete_branch: None,
             ignore_locks: None,
             check_busy: None,
             effort: None,
@@ -1574,6 +1698,10 @@ mod tests {
             worktrunk: Some(false),
             delete_worktree: None,
             delete_branch: None,
+            before_delete_worktree: None,
+            after_delete_worktree: None,
+            before_delete_branch: None,
+            after_delete_branch: None,
             ignore_locks: None,
             check_busy: None,
             effort: None,
@@ -1597,6 +1725,10 @@ mod tests {
             worktrunk: None,
             delete_worktree: None,
             delete_branch: None,
+            before_delete_worktree: None,
+            after_delete_worktree: None,
+            before_delete_branch: None,
+            after_delete_branch: None,
             ignore_locks: None,
             check_busy: None,
             effort: None,
@@ -1625,6 +1757,10 @@ mod tests {
             worktrunk: None,
             delete_worktree: None,
             delete_branch: None,
+            before_delete_worktree: None,
+            after_delete_worktree: None,
+            before_delete_branch: None,
+            after_delete_branch: None,
             ignore_locks: None,
             check_busy: None,
             effort: None,
