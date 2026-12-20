@@ -995,10 +995,6 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                                 opts.hooks.before_delete_worktree.as_deref(),
                                 &would_remove_worktree(&wt.path, opts.delete_worktree.as_deref()),
                                 opts.hooks.after_delete_worktree.as_deref(),
-                                &format!(
-                                    "removing worktree {}",
-                                    console::style(tilde_path(&wt.path)).for_stderr().cyan()
-                                ),
                             );
                             report.local.worktrees.push(WorktreeEntry {
                                 path: path_string(&wt.path),
@@ -1127,10 +1123,6 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                             opts.hooks.before_delete_worktree.as_deref(),
                             &would_remove_worktree(&wt.path, opts.delete_worktree.as_deref()),
                             opts.hooks.after_delete_worktree.as_deref(),
-                            &format!(
-                                "removing worktree {}",
-                                console::style(tilde_path(&wt.path)).for_stderr().cyan()
-                            ),
                         );
                         report.local.worktrees.push(WorktreeEntry {
                             path: path_string(&wt.path),
@@ -1223,7 +1215,10 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                     let name = console::style(branch).for_stderr().cyan();
                     let step = match opts.delete_branch.as_deref() {
                         Some(command) => {
-                            format!("Would delete local branch {name} with `{command}`.")
+                            format!(
+                                "Would delete local branch {name} with {}.",
+                                styled_command(command)
+                            )
                         }
                         None => format!("Would delete local branch {name}."),
                     };
@@ -1232,7 +1227,6 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                         opts.hooks.before_delete_branch.as_deref(),
                         &step,
                         opts.hooks.after_delete_branch.as_deref(),
-                        &format!("deleting branch {name}"),
                     );
                     branch_status.insert(branch.clone(), ItemStatus::DryRun);
                     continue;
@@ -1681,22 +1675,28 @@ fn format_too_small_skip_message(wt: &Worktree, min_size: Size) -> String {
 fn would_remove_worktree(path: &Path, command: Option<&str>) -> String {
     let path = console::style(tilde_path(path)).for_stderr().cyan();
     match command {
-        Some(command) => format!("Would remove worktree {path} with `{command}`."),
+        Some(command) => format!(
+            "Would remove worktree {path} with {}.",
+            styled_command(command)
+        ),
         None => format!("Would remove worktree {path}."),
     }
 }
 
+/// A configured command as a dry-run line shows it: coloured, not quoted.
+fn styled_command(command: &str) -> console::StyledObject<&str> {
+    console::style(command).for_stderr().cyan()
+}
+
 /// Print a dry-run preview as one line per command, in the order a real run
 /// starts them, so a preview shows every command that would run.
-///
-/// `what` completes "before …" and "after …", for example `removing worktree X`.
-fn dry_run_steps(ui: &Ui, before: Option<&str>, step: &str, after: Option<&str>, what: &str) {
+fn dry_run_steps(ui: &Ui, before: Option<&str>, step: &str, after: Option<&str>) {
     if let Some(command) = before {
-        ui.dry_run(&format!("Would run `{command}` before {what}."));
+        ui.dry_run(&format!("Would run {}.", styled_command(command)));
     }
     ui.dry_run(step);
     if let Some(command) = after {
-        ui.dry_run(&format!("Would run `{command}` after {what}."));
+        ui.dry_run(&format!("Would run {}.", styled_command(command)));
     }
 }
 

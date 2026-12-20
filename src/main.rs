@@ -770,12 +770,18 @@ fn resolve_delete_worktree(ui: &ui::Ui, cfg: &config::Config) -> Option<String> 
     match (cfg.worktrunk, &cfg.delete_worktree) {
         (None, command) => command.clone(),
         (Some(true), None) => {
-            ui.warning(&format!(
-                "wipe.worktrunk is deprecated and will be removed. It currently runs \
-                 wipe.deleteWorktree = `{}`. Run `git wipe setup` to store that command, \
-                 or see the README for the recipe.",
-                user_command::WORKTRUNK_RECIPE
-            ));
+            ui.warning(
+                &message::Message::new(
+                    "wipe.worktrunk is deprecated and will be removed. It currently runs \
+                     wipe.deleteWorktree = ",
+                )
+                .value(user_command::WORKTRUNK_RECIPE)
+                .text(
+                    ". Run `git wipe setup` to store that command, \
+                     or see the README for the recipe.",
+                )
+                .terminal(),
+            );
             Some(user_command::WORKTRUNK_RECIPE.to_string())
         }
         (Some(value), command) => {

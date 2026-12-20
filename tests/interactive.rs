@@ -498,7 +498,7 @@ fn a_dry_run_names_the_worktree_command_and_the_shared_branch_deletion() {
         session.finish(true);
         let screen = session.screen();
         assert!(
-            screen.contains("Would remove worktree") && screen.contains("with `exit 1`."),
+            screen.contains("Would remove worktree") && screen.contains("with exit 1."),
             "{screen}"
         );
         let notice = screen
