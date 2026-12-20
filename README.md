@@ -914,6 +914,25 @@ does not justify deleting a branch on the remote.
   from protected targets (possible for closed requests or deleted upstreams).
   Worktrees are removed with `git worktree remove` unless a [custom deletion command](#custom-deletion-commands) is set.
 
+## Jujutsu
+
+git-wipe works in [Jujutsu](https://jj-vcs.dev) (jj) repositories that are **colocated**, which is the
+default for `jj git init`. A repository created with `jj git init --no-colocate` has no `.git` directory,
+and git-wipe stops with an error. In a colocated repository, bookmarks are Git branches, so merge detection,
+fetching and local and remote deletion work as in Git. jj imports a branch deleted by git-wipe, and
+`jj op undo` reverts the deletion.
+
+Some features do not apply to jj:
+
+- **No gone-branch detection.** jj stores remote-bookmark tracking in `.jj`, not in Git config, so
+  `--delete-gone` and the `gone` reason in `git wipe status` find nothing. Merged remote branches are
+  still detected, because jj writes the remote-tracking refs.
+- **No current-branch protection.** HEAD is always detached in a colocated repository, because jj has no
+  checked-out branch. git-wipe protects no branch by position. Use protected or ignored branch patterns to
+  keep a bookmark.
+- **No workspace cleanup.** A jj workspace is not a Git worktree, so worktree discovery, `--min-age` and
+  the deletion commands have nothing to act on.
+
 ## Development
 
 This project uses [mise](https://mise.jdx.dev/) for task management. You need
