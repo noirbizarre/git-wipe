@@ -34,7 +34,13 @@ fn real_git() -> PathBuf {
         .unwrap()
 }
 
-fn run(dir: &Path, bin: &Path, worktrunk: bool, mode: &str) -> serde_json::Value {
+/// The command a user would configure to remove worktrees with worktrunk.
+const WORKTRUNK_RECIPE: &str = "wt remove \"${GIT_WIPE_BRANCH:-$GIT_WIPE_WORKTREE}\" --foreground --yes --no-delete-branch ${GIT_WIPE_FORCE:+--force}";
+
+fn run(dir: &Path, bin: &Path, worktree_command: Option<&str>, mode: &str) -> serde_json::Value {
+    if let Some(command) = worktree_command {
+        git(dir, &["config", "wipe.deleteWorktree", command]);
+    }
     let path = std::env::join_paths(
         std::iter::once(bin.to_path_buf())
             .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
@@ -53,19 +59,14 @@ fn run(dir: &Path, bin: &Path, worktrunk: bool, mode: &str) -> serde_json::Value
             "--no-check-busy",
             "--json",
         ])
-        .arg(if worktrunk {
-            "--worktrunk"
-        } else {
-            "--no-worktrunk"
-        })
         .output()
         .unwrap();
     serde_json::from_slice(&output.stdout).unwrap_or_else(|error| panic!("{error}: {output:?}"))
 }
 
 #[test]
-fn worktrunk_retains_branches_for_conditional_deletion_and_never_falls_back() {
-    for mode in ["unchanged", "changed", "unsupported", "failed"] {
+fn a_worktree_command_leaves_the_branch_to_the_conditional_deletion_and_never_falls_back() {
+    for mode in ["unchanged", "changed", "failed"] {
         let dir = common::init_repo();
         common::configure(&dir);
         let p = dir.path();
@@ -81,11 +82,6 @@ fn worktrunk_retains_branches_for_conditional_deletion_and_never_falls_back() {
             "wt",
             r#"#!/bin/sh
 set -eu
-if [ "$1" = --version ]; then echo 'wt fixture'; exit 0; fi
-if [ "$2" = --help ]; then
-    if [ "$BACKEND_MODE" != unsupported ]; then echo '--no-delete-branch'; fi
-    exit 0
-fi
 case " $* " in *' --no-delete-branch '*) ;; *) exit 90;; esac
 case " $* " in *' --force-delete '*) exit 91;; esac
 if [ "$BACKEND_MODE" = failed ]; then exit 92; fi
@@ -95,7 +91,7 @@ fi
 "$REAL_GIT" worktree remove linked
 "#,
         );
-        let report = run(p, bin.path(), true, mode);
+        let report = run(p, bin.path(), Some(WORKTRUNK_RECIPE), mode);
         if mode == "unchanged" {
             assert_eq!(git(p, &["branch", "--list", "topic"]), "");
             assert_eq!(report["summary"]["local_branches_deleted"], 1, "{report}");
@@ -137,7 +133,7 @@ fi
 exec "$REAL_GIT" "$@"
 "#,
     );
-    let report = run(p, bin.path(), false, "checkout");
+    let report = run(p, bin.path(), None, "checkout");
     assert_eq!(
         report["local"]["branches"][0]["status"], "failed",
         "{report}"
@@ -170,7 +166,7 @@ fi
 exec "$REAL_GIT" "$@"
 "#,
     );
-    let report = run(p, bin.path(), false, "changed");
+    let report = run(p, bin.path(), None, "changed");
     assert_ne!(git(p, &["rev-parse", "topic"]), before);
     assert!(!p.join("linked").exists());
     assert_eq!(git(p, &["config", "branch.topic.description"]), "keep");
@@ -200,7 +196,7 @@ fi
 exec "$REAL_GIT" "$@"
 "#,
     );
-    let report = run(p, bin.path(), false, "symbolic");
+    let report = run(p, bin.path(), None, "symbolic");
     assert_eq!(git(p, &["rev-parse", "main"]), expected);
     assert_eq!(
         report["local"]["branches"][0]["status"], "failed",
@@ -234,7 +230,7 @@ fi
 exec "$REAL_GIT" "$@"
 "#,
     );
-    let report = run(p, bin.path(), false, "changed");
+    let report = run(p, bin.path(), None, "changed");
     assert_eq!(git(p, &["rev-parse", "topic"]), later);
     assert_eq!(git(p, &["config", "branch.topic.description"]), "keep");
     assert!(p.join(".git/logs/refs/heads/topic").exists());

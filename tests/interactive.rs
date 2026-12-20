@@ -267,13 +267,7 @@ fn candidates() -> TempDir {
 fn clean(dir: &TempDir) -> Session {
     Session::start(
         dir,
-        &[
-            "--local-only",
-            "--no-fetch",
-            "--no-pull",
-            "--no-worktrunk",
-            "--no-color",
-        ],
+        &["--local-only", "--no-fetch", "--no-pull", "--no-color"],
     )
 }
 
@@ -414,10 +408,7 @@ fn forced_removal_keeps_metadata_in_options_but_only_names_in_the_accepted_summa
 fn forced_removal_status_is_cyan_while_the_path_stays_neutral() {
     let dir = candidates();
     std::fs::write(dir.path().join("linked-alpha/untracked.txt"), "keep me").unwrap();
-    let mut session = Session::start(
-        &dir,
-        &["--local-only", "--no-fetch", "--no-pull", "--no-worktrunk"],
-    );
+    let mut session = Session::start(&dir, &["--local-only", "--no-fetch", "--no-pull"]);
     session.expect("Esc");
     session.send(b" \r");
     session.expect("Select worktrees to force-remove");
@@ -444,24 +435,20 @@ fn removal_spinners_color_branch_and_orphan_worktree_paths() {
             if orphan {
                 git(&dir, &["update-ref", "-d", "refs/heads/alpha"]);
             }
-            let bin = tempfile::tempdir().unwrap();
-            let wt = bin.path().join("wt");
             // Wait for terminal input so the spinner remains observable without timing sleeps.
-            std::fs::write(&wt, "#!/bin/sh\nif [ \"$1\" = --version ]; then exit 0; fi\nif [ \"$2\" = --help ]; then echo --no-delete-branch; exit 0; fi\nread -r answer </dev/tty\nexec git worktree remove --force ./linked-alpha\n").unwrap();
-            std::fs::set_permissions(&wt, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-                .unwrap();
-            let mut args = vec![
-                "--yes",
-                "--local-only",
-                "--no-fetch",
-                "--no-pull",
-                "--worktrunk",
-            ];
+            git(
+                &dir,
+                &[
+                    "config",
+                    "wipe.deleteWorktree",
+                    "read -r answer </dev/tty; exec git worktree remove --force \"$GIT_WIPE_WORKTREE\"",
+                ],
+            );
+            let mut args = vec!["--yes", "--local-only", "--no-fetch", "--no-pull"];
             if no_color {
                 args.push("--no-color");
             }
-            let mut session =
-                Session::start_with_size_and_path(&dir, &args, 30, 140, Some(bin.path()));
+            let mut session = Session::start_with_size_and_path(&dir, &args, 30, 140, None);
             let title = format!("Removing worktree {}…", path.display());
             session.expect_screen(&title, |screen| screen.contents().contains(&title));
             assert_eq!(
@@ -480,7 +467,7 @@ fn removal_spinners_color_branch_and_orphan_worktree_paths() {
 }
 
 #[test]
-fn worktrunk_dry_run_reports_shared_branch_deletion_without_its_worktree_path() {
+fn a_dry_run_names_the_worktree_command_and_the_shared_branch_deletion() {
     let dir = init_repo();
     configure(&dir);
     git(&dir, &["checkout", "-b", "feature/squashed"]);
@@ -494,26 +481,26 @@ fn worktrunk_dry_run_reports_shared_branch_deletion_without_its_worktree_path() 
         &dir,
         &["worktree", "add", "linked-squashed", "feature/squashed"],
     );
-    // Discovery still invokes wt --version during dry-run; avoid a host dependency.
-    let bin = tempfile::tempdir().unwrap();
-    let wt = bin.path().join("wt");
-    std::fs::write(&wt, "#!/bin/sh\n[ \"$1\" = --version ]\n").unwrap();
-    std::fs::set_permissions(&wt, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    // A command that fails if it runs: a dry run must only name it.
+    git(&dir, &["config", "wipe.deleteWorktree", "exit 1"]);
     for no_color in [false, true] {
         let mut args = vec![
             "--yes",
             "--local-only",
             "--no-fetch",
             "--no-pull",
-            "--worktrunk",
             "--dry-run",
         ];
         if no_color {
             args.push("--no-color");
         }
-        let mut session = Session::start_with_size_and_path(&dir, &args, 30, 140, Some(bin.path()));
+        let mut session = Session::start_with_size_and_path(&dir, &args, 30, 140, None);
         session.finish(true);
         let screen = session.screen();
+        assert!(
+            screen.contains("Would remove worktree") && screen.contains("with `exit 1`."),
+            "{screen}"
+        );
         let notice = screen
             .lines()
             .find(|line| line.contains("Would delete local branch"))
@@ -579,13 +566,7 @@ fn paging_filtered_branches_preserves_hidden_checks_and_result_order() {
     }
     let mut session = Session::start_with_rows(
         &dir,
-        &[
-            "--local-only",
-            "--no-fetch",
-            "--no-pull",
-            "--no-worktrunk",
-            "--no-color",
-        ],
+        &["--local-only", "--no-fetch", "--no-pull", "--no-color"],
         10,
     );
     session.expect("Esc");
@@ -694,7 +675,7 @@ exec git-upload-pack "$@"
             script.to_str().unwrap(),
         ],
     );
-    let mut session = Session::start(&dir, &["--local-only", "--no-worktrunk"]);
+    let mut session = Session::start(&dir, &["--local-only"]);
     for (phase, heading) in [
         ("fetch", "Fetching and pruning 1 remote(s):"),
         ("pull", "Pulling 1 target branch(es):"),
@@ -720,7 +701,7 @@ fn completed_fetch_and_pull_replace_their_pending_blocks_without_blank_lines() {
     );
     git(&dir, &["fetch", "origin"]);
     git(&dir, &["branch", "--set-upstream-to=origin/main", "main"]);
-    let mut session = Session::start(&dir, &["--local-only", "--no-worktrunk", "--no-color"]);
+    let mut session = Session::start(&dir, &["--local-only", "--no-color"]);
     session.expect("Select branches to delete");
     session.expect("Esc");
     let screen = session.screen();
@@ -759,10 +740,7 @@ fn a_failed_remote_stays_visible_alongside_successful_results_and_diagnostics() 
             dir.path().join("missing.git").to_str().unwrap(),
         ],
     );
-    let mut session = Session::start(
-        &dir,
-        &["--local-only", "--no-pull", "--no-worktrunk", "--no-color"],
-    );
+    let mut session = Session::start(&dir, &["--local-only", "--no-pull", "--no-color"]);
     session.expect("Select branches to delete");
     session.expect("Esc");
     let screen = session.screen();
@@ -800,10 +778,7 @@ fn branch_paths_are_dimmed_and_status_is_cyan_on_the_same_row() {
     }
 
     let dir = candidates();
-    let mut session = Session::start(
-        &dir,
-        &["--local-only", "--no-fetch", "--no-pull", "--no-worktrunk"],
-    );
+    let mut session = Session::start(&dir, &["--local-only", "--no-fetch", "--no-pull"]);
     session.expect("branch + worktree");
     let transcript = session.text();
     let plain = session.screen();
@@ -845,12 +820,8 @@ fn branch_paths_are_dimmed_and_status_is_cyan_on_the_same_row() {
 #[test]
 fn narrow_branch_options_clip_metadata_without_wrapping_or_losing_the_name() {
     let dir = candidates();
-    let mut session = Session::start_with_size(
-        &dir,
-        &["--local-only", "--no-fetch", "--no-pull", "--no-worktrunk"],
-        30,
-        40,
-    );
+    let mut session =
+        Session::start_with_size(&dir, &["--local-only", "--no-fetch", "--no-pull"], 30, 40);
     session.expect("Esc");
     let screen = session.screen();
     let row = screen
@@ -868,10 +839,7 @@ fn narrow_branch_options_clip_metadata_without_wrapping_or_losing_the_name() {
 #[test]
 fn typing_a_branch_query_removes_nonmatching_rows_from_the_frame() {
     let dir = candidates();
-    let mut session = Session::start(
-        &dir,
-        &["--local-only", "--no-fetch", "--no-pull", "--no-worktrunk"],
-    );
+    let mut session = Session::start(&dir, &["--local-only", "--no-fetch", "--no-pull"]);
     session.expect("Esc");
     session.send(b"alpha");
     session.expect("\x1b[33malpha\x1b[0m");
@@ -896,10 +864,7 @@ fn typeahead_searches_branch_names_without_matching_display_paths() {
         git(&dir, &["branch", branch]);
         git(&dir, &["worktree", "add", path, branch]);
     }
-    let mut session = Session::start(
-        &dir,
-        &["--local-only", "--no-fetch", "--no-pull", "--no-worktrunk"],
-    );
+    let mut session = Session::start(&dir, &["--local-only", "--no-fetch", "--no-pull"]);
     session.expect("Esc");
     session.send(b"filter");
     // Every intermediate repaint has the same footer; the full highlighted query
@@ -931,10 +896,7 @@ fn typeahead_matches_case_insensitive_substrings_but_not_scattered_letters() {
     configure(&dir);
     git(&dir, &["branch", "feature/FILTER"]);
     git(&dir, &["branch", "f-i-l-t-e-r"]);
-    let mut session = Session::start(
-        &dir,
-        &["--local-only", "--no-fetch", "--no-pull", "--no-worktrunk"],
-    );
+    let mut session = Session::start(&dir, &["--local-only", "--no-fetch", "--no-pull"]);
     session.expect("Esc");
     session.send(b"filter");
     session.expect("\x1b[33mFILTER\x1b[0m");
@@ -1001,9 +963,7 @@ fn invalid_setup_globs_leave_first_run_and_existing_configuration_untouched() {
             session.send(if key == "protected" { b"[\r" } else { b"\r" });
             session.expect("Branch patterns to ignore entirely");
             session.send(if key == "ignore" { b"[\r" } else { b"\r" });
-            if session.expect_one_of(&["Worktrunk detected:", "invalid wipe."]) == 0 {
-                session.send(b"\r");
-            }
+            session.expect("invalid wipe.");
             session.finish(false);
             assert!(
                 session.text().contains(&format!("wipe.{key}")),
@@ -1059,10 +1019,7 @@ fn setup_keeps_inherited_defaults_live_and_unprompted_values_verbatim() {
         session.send(b"\r");
         session.expect("Which remotes should merged branches be deleted from?");
         session.send(b"\r");
-        if session.expect_one_of(&["Worktrunk detected:", "GitHub detected:"]) == 0 {
-            session.send(b"\r");
-            session.expect("GitHub detected:");
-        }
+        session.expect("GitHub detected:");
         session.send(b"\r");
         session.finish(true);
         assert_eq!(
@@ -1128,9 +1085,7 @@ fn setup_rejects_inherited_list_removals_before_saving_any_answers() {
             session.send(b" \x1b[B ");
         }
         session.send(b"\r");
-        if session.expect_one_of(&["Worktrunk detected:", "cannot remove inherited"]) == 0 {
-            session.send(b"\r");
-        }
+        session.expect("cannot remove inherited");
         session.finish(false);
         let plain = console::strip_ansi_codes(&session.text()).into_owned();
         assert!(plain.contains(&format!("inherited wipe.{key}")), "{plain}");
@@ -1191,9 +1146,7 @@ fn setup_can_disable_and_reenable_inherited_remote_deletion_without_writing_its_
                 session.send(b" ");
             }
             session.send(b"\r");
-            if session.expect_one_of(&["Worktrunk detected:", "Configuration saved"]) == 0 {
-                session.send(b"\r");
-            }
+            session.expect("Configuration saved");
             session.finish(true);
             assert_eq!(std::fs::read_to_string(&source).unwrap(), content);
             let local = git(&dir, &["config", "--local", "--no-includes", "--list"]);
@@ -1248,10 +1201,7 @@ fn setup_with_no_selected_remotes_persists_disabled_deletion_and_can_enable_it_a
             session.send(b" ");
         }
         session.send(b"\r");
-        if session.expect_one_of(&["Worktrunk detected:", "GitHub detected:"]) == 0 {
-            session.send(b"\r");
-            session.expect("GitHub detected:");
-        }
+        session.expect("GitHub detected:");
         session.send(b"\r");
         session.finish(true);
         assert_eq!(
@@ -1277,9 +1227,7 @@ fn setup_without_available_remotes_keeps_deletion_disabled_when_a_remote_is_adde
     session.send(b"\r");
     session.expect("Branch patterns to ignore entirely");
     session.send(b"\r");
-    if session.expect_one_of(&["Worktrunk detected:", "Configuration saved"]) == 0 {
-        session.send(b"\r");
-    }
+    session.expect("Configuration saved");
     session.finish(true);
     assert_eq!(git(&dir, &["config", "--get", "wipe.noremote"]), "true\n");
     git(&dir, &["remote", "add", "origin", "/unused/remote.git"]);
@@ -1290,7 +1238,6 @@ fn setup_without_available_remotes_keeps_deletion_disabled_when_a_remote_is_adde
             "--yes",
             "--no-fetch",
             "--no-pull",
-            "--no-worktrunk",
             "--no-color",
         ],
     );
@@ -1329,11 +1276,7 @@ fn setup_preserves_editable_defaults_and_accepts_empty_patterns() {
         session.send(b"\x7f\x7f\x7f\x7f\x7f\r");
         session.expect("Which remotes should merged branches be deleted from?");
         session.send(b"\r");
-        // Worktrunk availability is machine-dependent; answer its default if offered.
-        if session.expect_one_of(&["Worktrunk detected:", "GitHub detected:"]) == 0 {
-            session.send(b"\r");
-            session.expect("GitHub detected:");
-        }
+        session.expect("GitHub detected:");
         session.send(b"\r");
         session.finish(true);
         let transcript = session.text();
@@ -1353,122 +1296,44 @@ fn setup_preserves_editable_defaults_and_accepts_empty_patterns() {
     }
 }
 
-#[test]
-fn setup_worktrunk_defaults_match_effective_behavior_and_keep_inheritance_live() {
-    use std::os::unix::fs::PermissionsExt;
+/// Run `git wipe setup` on a repository that still sets the deprecated
+/// `wipe.worktrunk = true`, answering the migration question with `answer`.
+fn setup_with_deprecated_worktrunk(answer: &[u8]) -> tempfile::TempDir {
+    let dir = init_repo();
+    configure(&dir);
+    git(&dir, &["config", "wipe.worktrunk", "true"]);
+    let mut session = Session::start(&dir, &["setup", "--no-color"]);
+    session.expect("Which branches should be protected from deletion?");
+    session.send(b"\r");
+    session.expect("Additional patterns to protect");
+    session.send(b"\r");
+    session.expect("Branch patterns to ignore entirely");
+    session.send(b"\r");
+    session.expect("wipe.worktrunk is deprecated");
+    session.send(answer);
+    session.finish(true);
+    dir
+}
 
-    let bin = tempfile::tempdir().unwrap();
-    let executable = bin.path().join("wt");
-    // A deterministic backend makes the post-setup runtime choice observable without a WT install.
-    std::fs::write(
-        &executable,
-        r#"#!/bin/sh
-set -eu
-if [ "$1" = --version ]; then echo 'wt fixture'; exit 0; fi
-[ "$1" = remove ] || exit 91
-if [ "$2" = --help ]; then echo '--no-delete-branch'; exit 0; fi
-case " $* " in *' --no-delete-branch '*) ;; *) exit 92;; esac
-echo called > wt-used
-git worktree remove linked
-"#,
-    )
-    .unwrap();
-    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
-    for (configured, section, explicit, default) in [
-        (false, false, None, false),
-        (false, true, None, true),
-        (true, false, None, false),
-        (true, true, None, true),
-        (true, true, Some(false), false),
-        (true, false, Some(true), true),
-    ] {
-        for change in [false, true] {
-            let dir = init_repo();
-            let source = dir.path().join("global.config");
-            let mut content = String::new();
-            if configured {
-                content.push_str("[wipe]\nprotected = main\n");
-            }
-            if let Some(value) = explicit {
-                content.push_str(&format!("worktrunk = {value}\n"));
-            }
-            if section {
-                content.push_str("[worktrunk]\nfixture = true\n");
-            }
-            std::fs::write(&source, &content).unwrap();
-            let environment = [("GIT_CONFIG_GLOBAL", source.as_path())];
-            let mut session = Session::start_configured(
-                &dir,
-                &["setup", "--no-color"],
-                30,
-                140,
-                Some(bin.path()),
-                &environment,
-            );
-            session.expect("Which branches should be protected from deletion?");
-            session.send(b"\r");
-            session.expect("Additional patterns to protect");
-            session.send(b"\r");
-            session.expect("Branch patterns to ignore entirely");
-            session.send(b"\r");
-            session.expect("Worktrunk detected:");
-            if change {
-                // Confirm's left/right buttons select Yes/No independently of the default.
-                session.send(if default { b"\x1b[C\r" } else { b"\x1b[D\r" });
-            } else {
-                session.send(b"\r");
-            }
-            session.finish(true);
-            let expected = if change { Some(!default) } else { explicit };
-            let local = git(&dir, &["config", "--local", "--no-includes", "--list"]);
-            if change {
-                assert!(
-                    local.contains(&format!("wipe.worktrunk={}", !default)),
-                    "{local}"
-                );
-            } else {
-                assert!(!local.contains("wipe.worktrunk="), "{local}");
-            }
-            let mut command = std::process::Command::new(assert_cmd::cargo::cargo_bin!("git-wipe"));
-            let output = command
-                .current_dir(dir.path())
-                .env("GIT_CONFIG_GLOBAL", &source)
-                .args(["config", "list", "--json"])
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "{output:?}");
-            let config: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-            assert_eq!(config["worktrunk"], serde_json::json!(expected));
-            assert_eq!(std::fs::read_to_string(&source).unwrap(), content);
-            // Exercise resolve_worktrunk through actual cleanup, not a duplicate of its formula.
-            git(&dir, &["branch", "topic"]);
-            git(&dir, &["worktree", "add", "linked", "topic"]);
-            let paths = std::iter::once(bin.path().to_path_buf())
-                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap()))
-                .collect::<Vec<_>>();
-            let output = std::process::Command::new(assert_cmd::cargo::cargo_bin!("git-wipe"))
-                .current_dir(dir.path())
-                .env("GIT_CONFIG_GLOBAL", &source)
-                .env("PATH", std::env::join_paths(paths).unwrap())
-                .args([
-                    "--yes",
-                    "--local-only",
-                    "--no-fetch",
-                    "--no-pull",
-                    "--no-check-busy",
-                    "--json",
-                ])
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "{output:?}");
-            assert_eq!(
-                dir.path().join("wt-used").exists(),
-                if change { !default } else { default }
-            );
-            assert!(!dir.path().join("linked").exists());
-            assert!(git(&dir, &["branch", "--list", "topic"]).is_empty());
-        }
-    }
+#[test]
+fn setup_replaces_a_deprecated_worktrunk_setting_with_a_delete_worktree_command() {
+    // Enter accepts the default answer, which is Yes.
+    let dir = setup_with_deprecated_worktrunk(b"\r");
+    let local = git(&dir, &["config", "--local", "--no-includes", "--list"]);
+    assert!(
+        local.contains("wipe.deleteworktree=wt remove \"${GIT_WIPE_BRANCH:-$GIT_WIPE_WORKTREE}\""),
+        "{local}"
+    );
+    assert!(!local.contains("wipe.worktrunk="), "{local}");
+}
+
+#[test]
+fn declining_the_migration_keeps_the_deprecated_worktrunk_setting_working() {
+    // The left button selects No whatever the default is.
+    let dir = setup_with_deprecated_worktrunk(b"\x1b[D\r");
+    let local = git(&dir, &["config", "--local", "--no-includes", "--list"]);
+    assert!(local.contains("wipe.worktrunk=true"), "{local}");
+    assert!(!local.contains("wipe.deleteworktree="), "{local}");
 }
 
 #[test]
@@ -1494,10 +1359,7 @@ fn setup_confirmation_buttons_support_arrow_navigation() {
     session.send(b"\r");
     session.expect("Which remotes should merged branches be deleted from?");
     session.send(b"\r");
-    if session.expect_one_of(&["Worktrunk detected:", "GitHub detected:"]) == 0 {
-        session.send(b"\r");
-        session.expect("GitHub detected:");
-    }
+    session.expect("GitHub detected:");
     session.expect("No");
     session.send(b"\x1b[D\r");
     session.finish(true);
@@ -1532,11 +1394,7 @@ fn narrow_confirmations_keep_both_buttons_on_one_row() {
         session.send(b"\r");
         session.expect("Which remotes should merged branches be deleted from?");
         session.send(b"\r");
-        // Worktrunk is optional on developer machines; accept its default if detected.
-        if session.expect_one_of(&["Worktrunk detected:", "GitHub detected:"]) == 0 {
-            session.send(b"\r");
-            session.expect("GitHub detected:");
-        }
+        session.expect("GitHub detected:");
         session.expect_screen("the wrapped confirmation pair", |screen| {
             screen
                 .rows(0, 60)
@@ -1579,13 +1437,7 @@ fn completed_progress_retains_every_result_when_the_group_exceeds_terminal_heigh
     }
     let mut session = Session::start_with_rows(
         &dir,
-        &[
-            "--yes",
-            "--no-pull",
-            "--local-only",
-            "--no-worktrunk",
-            "--no-color",
-        ],
+        &["--yes", "--no-pull", "--local-only", "--no-color"],
         6,
     );
     session.finish(true);
@@ -1612,16 +1464,7 @@ fn terminal_verbose_and_json_modes_do_not_animate_fetch_or_pull() {
     git(&dir, &["fetch", "origin"]);
     git(&dir, &["branch", "--set-upstream-to=origin/main", "main"]);
     for mode in ["--verbose", "--json"] {
-        let mut session = Session::start(
-            &dir,
-            &[
-                "--yes",
-                "--local-only",
-                "--no-worktrunk",
-                "--no-color",
-                mode,
-            ],
-        );
+        let mut session = Session::start(&dir, &["--yes", "--local-only", "--no-color", mode]);
         session.finish(true);
         let transcript = session.text();
         assert!(!transcript.contains("Fetching and pruning"), "{transcript}");
@@ -1677,10 +1520,7 @@ fn cancelling_the_forge_question_does_not_save_partial_setup() {
             session.send(b"\r");
             session.expect("Which remotes should merged branches be deleted from?");
             session.send(b"\r");
-            if session.expect_one_of(&["Worktrunk detected:", "GitHub detected:"]) == 0 {
-                session.send(b"\r");
-                session.expect("GitHub detected:");
-            }
+            session.expect("GitHub detected:");
             session.send(cancel);
             session.finish(false);
             assert!(session.text().contains("Cancelled."), "{}", session.text());
@@ -1724,10 +1564,7 @@ fn interrupting_a_spinner_uses_normal_process_signal_handling() {
         &dir,
         &["config", "remote.slow.uploadpack", "sh -c 'sleep 30'"],
     );
-    let mut session = Session::start(
-        &dir,
-        &["--yes", "--no-pull", "--no-worktrunk", "--no-color"],
-    );
+    let mut session = Session::start(&dir, &["--yes", "--no-pull", "--no-color"]);
     session.expect("Fetching and pruning 1 remote(s):");
     session.expect("  - slow");
     let screen = session.screen();

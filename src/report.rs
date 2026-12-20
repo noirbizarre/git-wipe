@@ -382,8 +382,12 @@ pub struct ConfigReport {
     pub min_size: Option<Size>,
     /// `null` means "use the CPU count".
     pub jobs: Option<u32>,
-    /// `null` means "auto-detect".
+    /// Deprecated: replaced by `delete_worktree`. `null` means not set.
     pub worktrunk: Option<bool>,
+    /// `null` means Git's own `git worktree remove`.
+    pub delete_worktree: Option<String>,
+    /// `null` means git-wipe's own checked branch deletion.
+    pub delete_branch: Option<String>,
     /// `null` means "off".
     pub forge: Option<ForgeSetting>,
     /// `null` means infer repositories from protected branch tracking.
@@ -613,6 +617,8 @@ mod tests {
                 branch_protected: Vec::new(),
                 branch_ignored: Vec::new(),
                 worktrunk: None,
+                delete_worktree: None,
+                delete_branch: None,
                 forge: None,
                 forge_repos: None,
                 effort: None,
@@ -638,6 +644,8 @@ mod tests {
             branch_protected: Vec::new(),
             branch_ignored: Vec::new(),
             worktrunk: Some(true),
+            delete_worktree: None,
+            delete_branch: None,
             forge: Some(ForgeSetting::Auto),
             forge_repos: None,
             min_age: None,

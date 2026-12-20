@@ -51,7 +51,6 @@ fixture() (
   git config wipe.protected main
   git config wipe.remote origin
   git config wipe.forge false
-  git config wipe.worktrunk false
 )
 fixture
 
