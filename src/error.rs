@@ -1,25 +1,19 @@
-//! The error type, and the diagnostics it renders to.
+//! The library's error type.
 //!
-//! `thiserror` defines them, `miette` renders them. A diagnostic must carry the
-//! two things the user does not already know: what specifically failed, and
-//! what to do about it.
+//! Binary modules return `anyhow::Result` and build their user-facing text with
+//! `Message`; this type only covers the library's own entry points.
 
-use miette::Diagnostic;
 use thiserror::Error;
 
 /// The crate's result type.
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// Everything that can go wrong.
-///
-/// Diagnostic codes are `git_wipe::<module>::<kind>`. A code is a public
-/// identifier users grep for, so renaming one is a breaking change.
-#[derive(Debug, Error, Diagnostic)]
+#[derive(Debug, Error)]
 #[non_exhaustive]
 pub enum Error {
     /// Reading or writing a file failed.
     #[error("failed to access {path}")]
-    #[diagnostic(code(git_wipe::error::io))]
     Io {
         /// The path that could not be accessed.
         path: String,

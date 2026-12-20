@@ -107,10 +107,8 @@ ureq = { version = "3", default-features = false, features = ["rustls", "json"] 
 # Simulated merges write disposable objects instead of mutating repositories.
 tempfile = "3"
 
-# Errors & diagnostics for the template's `src/lib.rs` / `src/error.rs`
-# scaffold: `thiserror` for the typed error, `miette` to render it.
+# Typed errors where a caller has to react to the kind of failure.
 thiserror = "2"
-miette = { version = "7", features = ["fancy"] }
 
 [target.'cfg(unix)'.dependencies]
 # A safe signal-zero syscall preserves ESRCH/EPERM distinctions for lock owners.
