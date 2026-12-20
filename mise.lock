@@ -85,11 +85,11 @@ version = "0.17.0"
 backend = "cargo:git-tpl"
 
 [[tools."cargo:resvg"]]
-version = "0.50.0"
+version = "0.51.0"
 backend = "cargo:resvg"
 
 [[tools."cargo:usvg"]]
-version = "0.50.0"
+version = "0.51.0"
 backend = "cargo:usvg"
 
 [[tools.git-cliff]]
