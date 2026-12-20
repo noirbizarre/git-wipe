@@ -93,14 +93,6 @@ pub struct Cli {
     #[command(flatten)]
     pub analysis: AnalysisArgs,
 
-    /// Use worktrunk (wt) for worktree removal to trigger pre/post-remove hooks
-    #[arg(long, overrides_with = "no_worktrunk")]
-    pub worktrunk: bool,
-
-    /// Do not use worktrunk for worktree removal (overrides config)
-    #[arg(long, overrides_with = "worktrunk")]
-    pub no_worktrunk: bool,
-
     /// Output a single JSON document to stdout (implies --yes)
     ///
     /// Human-readable output is suppressed, except --verbose command logs on
@@ -355,8 +347,11 @@ pub enum ConfigAction {
   git wipe config unset branch.topic.wipe-ignored
 
 List keys: protected, ignore, remote, forgerepo.
-Other keys: worktrunk, noremote, ignorelocks, checkbusy, effort, minage,
-minsize, jobs, forge. Remote edits do not enable deletion; set noremote false explicitly.")]
+Other keys: deleteWorktree, deleteBranch, noRemote, ignoreLocks, checkBusy,
+effort, minAge, minSize, jobs, forge. Key names are not case-sensitive. The
+deprecated worktrunk key is still accepted. Remote edits do not enable deletion;
+set noRemote false explicitly. deleteWorktree and deleteBranch hold shell commands;
+see the README for the GIT_WIPE_* variables they receive.")]
     Set {
         /// Configuration key (e.g. effort, wipe.effort, branch.main.wipe-protected)
         key: String,
@@ -411,8 +406,6 @@ mod tests {
         assert!(!cli.remote_only);
         assert!(!cli.no_worktrees);
         assert!(!cli.delete_gone);
-        assert!(!cli.worktrunk);
-        assert!(!cli.no_worktrunk);
         assert!(cli.effort.is_none());
         assert!(!cli.json);
         assert!(!cli.effective_yes());
@@ -528,32 +521,6 @@ mod tests {
     fn cli_size_flag_defaults_to_false() {
         assert!(!Cli::parse_from(["git-wipe"]).size);
         assert!(Cli::parse_from(["git-wipe", "--size"]).size);
-    }
-
-    #[test]
-    fn cli_worktrunk_flag() {
-        let cli = Cli::parse_from(["git-wipe", "--worktrunk"]);
-        assert!(cli.worktrunk);
-        assert!(!cli.no_worktrunk);
-    }
-
-    #[test]
-    fn cli_no_worktrunk_flag() {
-        let cli = Cli::parse_from(["git-wipe", "--no-worktrunk"]);
-        assert!(!cli.worktrunk);
-        assert!(cli.no_worktrunk);
-    }
-
-    #[test]
-    fn cli_worktrunk_overrides() {
-        // Last flag wins with overrides_with
-        let cli = Cli::parse_from(["git-wipe", "--worktrunk", "--no-worktrunk"]);
-        assert!(!cli.worktrunk);
-        assert!(cli.no_worktrunk);
-
-        let cli = Cli::parse_from(["git-wipe", "--no-worktrunk", "--worktrunk"]);
-        assert!(cli.worktrunk);
-        assert!(!cli.no_worktrunk);
     }
 
     #[test]

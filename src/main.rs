@@ -30,6 +30,7 @@ mod status;
 #[cfg(test)]
 mod test_helpers;
 mod ui;
+mod user_command;
 mod worktrees;
 
 use std::process::ExitCode;
@@ -369,13 +370,25 @@ fn handle_config_command(
                 );
 
                 ui.field(
-                    "worktrunk",
-                    match cfg.worktrunk {
-                        Some(true) => "enabled",
-                        Some(false) => "disabled",
-                        None => "(auto-detect)",
-                    },
+                    "delete worktree",
+                    cfg.delete_worktree
+                        .as_deref()
+                        .unwrap_or("(default: git worktree remove)"),
                 );
+
+                ui.field(
+                    "delete branch",
+                    cfg.delete_branch
+                        .as_deref()
+                        .unwrap_or("(default: checked deletion by git-wipe)"),
+                );
+
+                if let Some(worktrunk) = cfg.worktrunk {
+                    ui.field(
+                        "worktrunk (deprecated)",
+                        if worktrunk { "enabled" } else { "disabled" },
+                    );
+                }
 
                 ui.field(
                     "effort",
@@ -539,6 +552,8 @@ fn load_config_report(git: &git::Git, scope: git::ConfigReadScope) -> Result<rep
         min_size: cfg.as_ref().and_then(|c| c.min_size),
         jobs: cfg.as_ref().and_then(|c| c.jobs),
         worktrunk: cfg.as_ref().and_then(|c| c.worktrunk),
+        delete_worktree: cfg.as_ref().and_then(|c| c.delete_worktree.clone()),
+        delete_branch: cfg.as_ref().and_then(|c| c.delete_branch.clone()),
         forge: cfg.as_ref().and_then(|c| c.forge),
         forge_repos: cfg.as_ref().and_then(|c| c.forge_repos.clone()),
     })
@@ -609,12 +624,7 @@ fn handle_clean(git: &git::Git, ui: &ui::Ui, cli: &Cli) -> Result<()> {
         config::load_or_setup(git, ui)?
     };
 
-    // An unavailable backend must not block modes that cannot remove worktrees.
-    let use_worktrunk = if cli.remote_only || cli.no_worktrees {
-        false
-    } else {
-        resolve_worktrunk(git, ui, cli, &cfg)?
-    };
+    let delete_worktree = resolve_delete_worktree(ui, &cfg);
     let effort = resolve_effort(cli, &cfg)?;
     let min_age = resolve_min_age(cli, &cfg);
     let min_size = resolve_min_size(cli, &cfg);
@@ -633,7 +643,8 @@ fn handle_clean(git: &git::Git, ui: &ui::Ui, cli: &Cli) -> Result<()> {
         remotes: cli.remotes.clone(),
         no_worktrees: cli.no_worktrees,
         delete_gone: cli.delete_gone,
-        use_worktrunk,
+        delete_worktree,
+        delete_branch: cfg.delete_branch.clone(),
         effort,
         min_age,
         min_size,
@@ -731,46 +742,36 @@ fn resolve_jobs(cli: &Cli, cfg: &config::Config) -> usize {
     )
 }
 
-/// Resolve whether to use worktrunk for worktree removal.
+/// Resolve the command that removes worktrees, if one replaces `git worktree remove`.
 ///
-/// Priority: CLI flag > config setting > auto-detect from worktrunk config presence.
-fn resolve_worktrunk(git: &git::Git, ui: &ui::Ui, cli: &Cli, cfg: &config::Config) -> Result<bool> {
-    // 1. Explicit CLI flags take highest priority
-    if cli.worktrunk {
-        if !git::worktrunk_available() {
-            anyhow::bail!(
-                "Worktrunk (wt) not found on $PATH. \
-                 Install it from https://worktrunk.dev or remove --worktrunk."
-            );
+/// Priority: `wipe.deleteWorktree` > the deprecated `wipe.worktrunk = true`.
+/// The deprecated setting still works for now and says how to replace it.
+fn resolve_delete_worktree(ui: &ui::Ui, cfg: &config::Config) -> Option<String> {
+    const GLOBAL_HINT: &str = "Add --global if it is set in your global configuration.";
+    match (cfg.worktrunk, &cfg.delete_worktree) {
+        (None, command) => command.clone(),
+        (Some(true), None) => {
+            ui.warning(&format!(
+                "wipe.worktrunk is deprecated and will be removed. It currently runs \
+                 wipe.deleteWorktree = `{}`. Run `git wipe setup` to store that command, \
+                 or see the README for the recipe.",
+                user_command::WORKTRUNK_RECIPE
+            ));
+            Some(user_command::WORKTRUNK_RECIPE.to_string())
         }
-        return Ok(true);
-    }
-    if cli.no_worktrunk {
-        return Ok(false);
-    }
-
-    // 2. Config setting
-    if let Some(val) = cfg.worktrunk {
-        if val && !git::worktrunk_available() {
-            anyhow::bail!(
-                "{}.worktrunk is enabled but worktrunk (wt) is not found on $PATH. \
-                 Install it from https://worktrunk.dev or run: \
-                 git wipe config set worktrunk false",
-                config::SECTION
-            );
+        (Some(value), command) => {
+            let reason = if value {
+                "is ignored because wipe.deleteWorktree is set"
+            } else {
+                "has no effect"
+            };
+            ui.warning(&format!(
+                "wipe.worktrunk is deprecated and {reason}. Remove it with \
+                 `git wipe config unset worktrunk`. {GLOBAL_HINT}"
+            ));
+            command.clone()
         }
-        return Ok(val);
     }
-
-    // 3. Auto-detect: check if worktrunk config section exists in git config
-    if git.worktrunk_config_exists()? && git::worktrunk_available() {
-        if cli.effective_yes() {
-            return Ok(true);
-        }
-        return ui.confirm(config::WORKTRUNK_PROMPT, true);
-    }
-
-    Ok(false)
 }
 
 #[cfg(test)]

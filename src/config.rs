@@ -18,9 +18,8 @@ use crate::ui::Ui;
 /// The git config section name used for all git-wipe settings.
 pub const SECTION: &str = "wipe";
 
-/// The question asked, by the wizard and at run time alike, before worktrunk
-/// is used for worktree removal.
-pub const WORKTRUNK_PROMPT: &str = "Worktrunk detected: use it for worktree removal?";
+/// The question the wizard asks before replacing the deprecated `wipe.worktrunk`.
+pub const WORKTRUNK_MIGRATION_PROMPT: &str = "wipe.worktrunk is deprecated: replace it with a wipe.deleteWorktree command that runs `wt remove`?";
 
 /// Split a comma-separated prompt answer into trimmed, non-empty patterns.
 fn parse_patterns(input: &str) -> Vec<String> {
@@ -75,6 +74,13 @@ pub fn validate_value(key: &str, value: &str) -> Result<()> {
             )?;
         }
         "remote" => {}
+        "deleteworktree" | "deletebranch" => {
+            // An empty command would "succeed" without deleting anything.
+            anyhow::ensure!(
+                !value.trim().is_empty(),
+                "use a shell command; unset the key to use Git's own deletion"
+            );
+        }
         "forgerepo" => {
             anyhow::ensure!(
                 !value.trim().is_empty() && !value.chars().any(char::is_whitespace),
@@ -109,8 +115,9 @@ pub fn validate_value(key: &str, value: &str) -> Result<()> {
             return Err(Message::new("unknown key ")
                 .value(key)
                 .text(
-                    ", expected one of: protected, ignore, remote, worktrunk, \
-             noremote, ignorelocks, checkbusy, effort, minage, minsize, jobs, forge, forgerepo",
+                    ", expected one of: protected, ignore, remote, deleteWorktree, \
+             deleteBranch, worktrunk (deprecated), noRemote, ignoreLocks, checkBusy, effort, minAge, \
+             minSize, jobs, forge, forgeRepo",
                 )
                 .into());
         }
@@ -149,6 +156,8 @@ pub fn normalize_key(key: &str) -> Result<String> {
                 | "ignore"
                 | "remote"
                 | "forgerepo"
+                | "deleteworktree"
+                | "deletebranch"
                 | "worktrunk"
                 | "noremote"
                 | "ignorelocks"
@@ -202,9 +211,16 @@ pub struct Config {
     pub ignore_locks: Option<bool>,
     /// None enables process-cwd protection by default.
     pub check_busy: Option<bool>,
-    /// Whether to use worktrunk (wt) for worktree removal.
-    /// `None` means auto-detect from worktrunk config presence.
+    /// Deprecated `wipe.worktrunk`: `true` is read as the
+    /// [`crate::user_command::WORKTRUNK_RECIPE`] command and any value prints a
+    /// warning. It is ignored when `delete_worktree` is set.
     pub worktrunk: Option<bool>,
+    /// Shell command that removes a worktree instead of `git worktree remove`.
+    /// `None` uses Git.
+    pub delete_worktree: Option<String>,
+    /// Shell command that deletes a local branch instead of Git's checked deletion.
+    /// `None` uses Git.
+    pub delete_branch: Option<String>,
     /// How thorough merge detection should be.
     /// `None` means use [`Effort::default`].
     pub effort: Option<Effort>,
@@ -241,6 +257,8 @@ impl Default for Config {
             ignore_locks: None,
             check_busy: None,
             worktrunk: None,
+            delete_worktree: None,
+            delete_branch: None,
             effort: None,
             min_age: None,
             min_size: None,
@@ -293,6 +311,18 @@ impl Config {
             .transpose()
             .with_context(|| format!("invalid {SECTION}.worktrunk in git config"))?;
 
+        let delete_worktree = git.config_get_scoped(&format!("{SECTION}.deleteworktree"), scope)?;
+        let delete_branch = git.config_get_scoped(&format!("{SECTION}.deletebranch"), scope)?;
+        for (key, value) in [
+            ("deleteWorktree", &delete_worktree),
+            ("deleteBranch", &delete_branch),
+        ] {
+            if let Some(value) = value {
+                validate_value(&key.to_ascii_lowercase(), value)
+                    .with_context(|| format!("invalid {SECTION}.{key} in git config"))?;
+            }
+        }
+
         let effort = git
             .config_get_scoped(&format!("{SECTION}.effort"), scope)?
             .map(|v| v.parse::<Effort>())
@@ -334,6 +364,8 @@ impl Config {
             ignore_locks,
             check_busy,
             worktrunk,
+            delete_worktree,
+            delete_branch,
             effort,
             min_age,
             min_size,
@@ -397,7 +429,17 @@ impl Config {
             None => git.config_unset_all(&format!("{SECTION}.ignorelocks"))?,
         }
 
-        // Worktrunk integration (optional)
+        for (key, value) in [
+            ("deleteworktree", &self.delete_worktree),
+            ("deletebranch", &self.delete_branch),
+        ] {
+            match value {
+                Some(command) => git.config_set(&format!("{SECTION}.{key}"), command)?,
+                None => git.config_unset_all(&format!("{SECTION}.{key}"))?,
+            }
+        }
+
+        // Deprecated worktrunk setting (optional)
         match self.worktrunk {
             Some(val) => {
                 git.config_set(
@@ -595,25 +637,10 @@ impl Config {
             }
         };
 
-        // ── Worktrunk integration ────────────────────────────────────
-        let worktrunk = if crate::git::worktrunk_available() {
-            let current = existing.as_ref().and_then(|c| c.worktrunk);
-            // Match resolve_worktrunk's configuration/auto-detection priority so accepting
-            // the displayed default cannot silently select a different runtime backend.
-            let default = match current {
-                Some(value) => value,
-                None => git.worktrunk_config_exists()?,
-            };
-            let use_wt = ui.confirm(WORKTRUNK_PROMPT, default)?;
-            if use_wt == default {
-                current
-            } else {
-                Some(use_wt)
-            }
-        } else {
-            // Not asked, so keep whatever was stored.
-            existing.as_ref().and_then(|c| c.worktrunk)
-        };
+        // ── Deprecated worktrunk setting ─────────────────────────────
+        // The wizard no longer asks which tool removes worktrees. It only moves an
+        // existing `wipe.worktrunk` to the setting that replaces it.
+        let (worktrunk, delete_worktree) = migrate_worktrunk(ui, existing.as_ref())?;
 
         // ── Forge ────────────────────────────────────────────────────
         let forge = forge_step(git, ui, existing.as_ref().and_then(|c| c.forge))?;
@@ -631,6 +658,8 @@ impl Config {
             remotes,
             no_remote,
             worktrunk,
+            delete_worktree,
+            delete_branch: existing.as_ref().and_then(|c| c.delete_branch.clone()),
             ignore_locks: existing.as_ref().and_then(|c| c.ignore_locks),
             check_busy: existing.as_ref().and_then(|c| c.check_busy),
             effort: existing.as_ref().and_then(|c| c.effort),
@@ -724,6 +753,16 @@ impl Config {
                     existing.and_then(|c| c.worktrunk).map(|v| v.to_string()),
                 ),
                 (
+                    "wipe.deleteworktree",
+                    self.delete_worktree.clone(),
+                    existing.and_then(|c| c.delete_worktree.clone()),
+                ),
+                (
+                    "wipe.deletebranch",
+                    self.delete_branch.clone(),
+                    existing.and_then(|c| c.delete_branch.clone()),
+                ),
+                (
                     "wipe.forge",
                     self.forge.map(|v| v.to_string()),
                     existing.and_then(|c| c.forge).map(|v| v.to_string()),
@@ -745,6 +784,34 @@ impl Config {
             ui.dry_run("Using setup answers for this preview only; configuration was not saved.");
         }
         Ok(())
+    }
+}
+
+/// Move a deprecated `wipe.worktrunk` to `wipe.deleteWorktree`.
+///
+/// Returns the `worktrunk` and `delete_worktree` values to store. `true` is
+/// offered as the `wt remove` command that reproduces it; declining keeps the
+/// deprecated setting, which still works. `false` only chose Git's removal, which
+/// is what an unset `wipe.deleteWorktree` does, so it is dropped without asking.
+/// A `wipe.deleteWorktree` that is already set wins over the old setting.
+fn migrate_worktrunk(ui: &Ui, existing: Option<&Config>) -> Result<(Option<bool>, Option<String>)> {
+    let Some(existing) = existing else {
+        return Ok((None, None));
+    };
+    let keep = (existing.worktrunk, existing.delete_worktree.clone());
+    match (existing.worktrunk, &existing.delete_worktree) {
+        (None, _) => Ok(keep),
+        (Some(_), Some(_)) | (Some(false), None) => Ok((None, existing.delete_worktree.clone())),
+        (Some(true), None) => {
+            if ui.confirm(WORKTRUNK_MIGRATION_PROMPT, true)? {
+                Ok((
+                    None,
+                    Some(crate::user_command::WORKTRUNK_RECIPE.to_string()),
+                ))
+            } else {
+                Ok(keep)
+            }
+        }
     }
 }
 
@@ -1072,6 +1139,8 @@ mod tests {
             remotes: Some(vec!["origin".to_string()]),
             no_remote: None,
             worktrunk: None,
+            delete_worktree: None,
+            delete_branch: None,
             ignore_locks: None,
             check_busy: None,
             effort: None,
@@ -1100,6 +1169,8 @@ mod tests {
             remotes: None,
             no_remote: None,
             worktrunk: None,
+            delete_worktree: None,
+            delete_branch: None,
             ignore_locks: None,
             check_busy: None,
             effort: None,
@@ -1151,6 +1222,8 @@ mod tests {
             remotes: None,
             no_remote: None,
             worktrunk: None,
+            delete_worktree: None,
+            delete_branch: None,
             ignore_locks: None,
             check_busy: None,
             effort: None,
@@ -1177,6 +1250,8 @@ mod tests {
             remotes: None,
             no_remote: None,
             worktrunk: None,
+            delete_worktree: None,
+            delete_branch: None,
             ignore_locks: None,
             check_busy: None,
             effort: None,
@@ -1203,6 +1278,8 @@ mod tests {
             remotes: None,
             no_remote: None,
             worktrunk: None,
+            delete_worktree: None,
+            delete_branch: None,
             ignore_locks: None,
             check_busy: None,
             effort: None,
@@ -1220,6 +1297,8 @@ mod tests {
             remotes: None,
             no_remote: None,
             worktrunk: None,
+            delete_worktree: None,
+            delete_branch: None,
             ignore_locks: None,
             check_busy: None,
             effort: None,
@@ -1246,6 +1325,8 @@ mod tests {
             remotes: Some(vec!["origin".to_string()]),
             no_remote: None,
             worktrunk: Some(true),
+            delete_worktree: None,
+            delete_branch: None,
             ignore_locks: None,
             check_busy: None,
             effort: None,
@@ -1263,6 +1344,8 @@ mod tests {
             remotes: Some(vec!["upstream".to_string()]),
             no_remote: None,
             worktrunk: Some(false),
+            delete_worktree: None,
+            delete_branch: None,
             ignore_locks: None,
             check_busy: None,
             effort: None,
@@ -1356,6 +1439,63 @@ mod tests {
     }
 
     #[test]
+    fn delete_commands_roundtrip_and_an_empty_stored_command_is_rejected() -> Result<()> {
+        let (_dir, git) = crate::test_helpers::init_repo()?;
+
+        let config = Config {
+            delete_worktree: Some("mise wt:remove \"$GIT_WIPE_BRANCH\"".into()),
+            delete_branch: Some("git branch -D \"$GIT_WIPE_BRANCH\"".into()),
+            ..Config::default()
+        };
+        config.save(&git)?;
+        let loaded = Config::try_load(&git)?.expect("saved");
+        assert_eq!(loaded.delete_worktree, config.delete_worktree);
+        assert_eq!(loaded.delete_branch, config.delete_branch);
+
+        // Unsetting removes the keys, which restores Git's own deletion.
+        Config::default().save(&git)?;
+        let loaded = Config::try_load(&git)?.expect("saved");
+        assert!(loaded.delete_worktree.is_none() && loaded.delete_branch.is_none());
+
+        // An empty command would report success without deleting anything.
+        git.config_set(&format!("{SECTION}.deleteworktree"), " ")?;
+        let err = Config::try_load(&git).expect_err("an empty command must fail to load");
+        assert!(
+            format!("{err:#}").contains("wipe.deleteWorktree"),
+            "error should name the offending key, got: {err:#}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn migrating_worktrunk_only_rewrites_a_true_setting_the_user_accepts() -> Result<()> {
+        let ui = Ui::new();
+        let with = |worktrunk, delete_worktree: Option<&str>| Config {
+            worktrunk,
+            delete_worktree: delete_worktree.map(str::to_string),
+            ..Config::default()
+        };
+
+        // Nothing to migrate.
+        assert_eq!(migrate_worktrunk(&ui, None)?, (None, None));
+        assert_eq!(
+            migrate_worktrunk(&ui, Some(&with(None, None)))?,
+            (None, None)
+        );
+        // `false` only chose Git's removal, which is the default: dropped without asking.
+        assert_eq!(
+            migrate_worktrunk(&ui, Some(&with(Some(false), None)))?,
+            (None, None)
+        );
+        // An existing command wins; the old setting is dropped without asking.
+        assert_eq!(
+            migrate_worktrunk(&ui, Some(&with(Some(true), Some("mine"))))?,
+            (None, Some("mine".to_string()))
+        );
+        Ok(())
+    }
+
+    #[test]
     fn config_min_size_rejects_an_invalid_stored_value() -> Result<()> {
         let (_dir, git) = crate::test_helpers::init_repo()?;
         Config::default().save(&git)?;
@@ -1409,6 +1549,8 @@ mod tests {
             remotes: None,
             no_remote: None,
             worktrunk: Some(true),
+            delete_worktree: None,
+            delete_branch: None,
             ignore_locks: None,
             check_busy: None,
             effort: None,
@@ -1430,6 +1572,8 @@ mod tests {
             remotes: None,
             no_remote: None,
             worktrunk: Some(false),
+            delete_worktree: None,
+            delete_branch: None,
             ignore_locks: None,
             check_busy: None,
             effort: None,
@@ -1451,6 +1595,8 @@ mod tests {
             remotes: None,
             no_remote: None,
             worktrunk: None,
+            delete_worktree: None,
+            delete_branch: None,
             ignore_locks: None,
             check_busy: None,
             effort: None,
@@ -1477,6 +1623,8 @@ mod tests {
             remotes: None,
             no_remote: None,
             worktrunk: None,
+            delete_worktree: None,
+            delete_branch: None,
             ignore_locks: None,
             check_busy: None,
             effort: None,

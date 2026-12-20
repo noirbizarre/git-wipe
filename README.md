@@ -43,7 +43,8 @@ configured remotes. It also handles orphaned worktree cleanup.
 - **Find rewritten merges** with tunable detection and optional [forge lookup](#forge-detection) for
   GitHub, GitLab, Gitea and Forgejo.
 - **Fit your workflow** with first-run setup, git config, JSON output, and optional
-  [worktrunk](https://worktrunk.dev) integration.
+  [custom deletion commands](#custom-deletion-commands) for worktrees and branches, such as a
+  [worktrunk](#recipe-worktrunk) recipe.
 
 ## Installation
 
@@ -164,7 +165,7 @@ is in a worktree (including a subdirectory) keeps that worktree and its branch f
 even with `--yes` or `--json`. The skip message identifies its PID and command name.
 Explicit `--force` bypasses Busy, but other guards such as locks and age/size limits still apply.
 
-Use `--check-busy` / `--no-check-busy` to override `wipe.checkbusy` (last flag wins).
+Use `--check-busy` / `--no-check-busy` to override `wipe.checkBusy` (last flag wins).
 Disabling it skips process scanning for both cleanup and `status`.
 
 Detection is best-effort on Linux and macOS/BSD; it is unavailable on Windows.
@@ -233,11 +234,11 @@ Three filters narrow the listing:
 - `--merged` keeps only entries detected as merged.
 - `--min-age <DURATION>` keeps only entries at least that old. Note the
   difference from a wipe run, where `--min-age` is a *safety guard* on worktree
-  removal: here it is a *display filter*, and the configured `wipe.minage` is
+  removal: here it is a *display filter*, and the configured `wipe.minAge` is
   deliberately not inherited so a safety setting cannot silently truncate the
   inventory. Entries whose age could not be established are always kept.
 - `--min-size <SIZE>` keeps only entries at least that large, with the same
-  guard-vs-filter distinction as `--min-age`: `wipe.minsize` is not inherited,
+  guard-vs-filter distinction as `--min-age`: `wipe.minSize` is not inherited,
   and entries with no known size are always kept. Only worktree rows have a
   size; branch-only rows never do.
 
@@ -365,10 +366,10 @@ git wipe config list
 
 # Set a configuration value directly (the value is validated, and unknown
 # keys are refused)
-git wipe config set worktrunk false
+git wipe config set deleteWorktree './scripts/remove-worktree'
 
 # Disable process-table scanning (set true to enable it again)
-git wipe config set checkbusy false
+git wipe config set checkBusy false
 
 # Add a protected branch pattern
 git wipe config add protected 'release/*'
@@ -425,6 +426,8 @@ Git selects the files using its standard HOME/XDG rules and environment override
 scoped include handling also follows `git config`.
 Scalar values use Git's last-value precedence. Lists accumulate across scopes, so
 replacing or unsetting a local list does not erase inherited global entries.
+Key names are not case-sensitive: this document writes them in camel case for readability,
+and Git stores them as `wipe.deleteworktree`, `wipe.noremote` and so on.
 The stored configuration looks like:
 
 ```ini
@@ -434,10 +437,10 @@ The stored configuration looks like:
     protected = release/*
     ignore = wip/*
     remote = origin
-    worktrunk = true
+    deleteWorktree = ./scripts/remove-worktree
     effort = 3
-    minage = 2h
-    minsize = 100M
+    minAge = 2h
+    minSize = 100M
     jobs = 8
     forge = true
 ```
@@ -447,16 +450,109 @@ The stored configuration looks like:
 | `protected` | multi-value | Glob patterns for branches that should never be deleted |
 | `ignore` | multi-value | Glob patterns for branches git-wipe ignores entirely |
 | `remote` | multi-value | Remotes to fetch and, unless disabled, delete branches from (omit for all remotes) |
-| `noremote` | bool | Disable remote-deletion proposals without disabling fetching or local cleanup. Defaults to `false`; repeatable `--remote <NAME>` overrides it for one run |
-| `forgerepo` | multi-value | Remote names or repository URLs to query for merged or closed requests. Omit to infer from protected branches' tracking remotes; repeat `--forge-repo` to override the list |
-| `worktrunk` | bool (`true`/`false`, `yes`/`no`, `on`/`off`, `1`/`0`) | Enable/disable [worktrunk](https://worktrunk.dev) for worktree removal. When omitted, auto-detects (see below) |
-| `ignorelocks` | bool | Ignore dependency lock-file changes when classifying dirtiness. Defaults to `true`; `--no-ignore-locks` disables it for cleanup and `status` |
-| `checkbusy` | bool | Protect worktrees used by live processes and show `busy` in `status`. Defaults to `true`; `--check-busy` / `--no-check-busy` override it |
+| `noRemote` | bool | Disable remote-deletion proposals without disabling fetching or local cleanup. Defaults to `false`; repeatable `--remote <NAME>` overrides it for one run |
+| `forgeRepo` | multi-value | Remote names or repository URLs to query for merged or closed requests. Omit to infer from protected branches' tracking remotes; repeat `--forge-repo` to override the list |
+| `deleteWorktree` | shell command | Command that removes a worktree instead of `git worktree remove`. Defaults to Git's own removal (see [Custom deletion commands](#custom-deletion-commands)) |
+| `deleteBranch` | shell command | Command that deletes a local branch instead of git-wipe's own checked deletion. Defaults to the built-in deletion |
+| `worktrunk` | bool | Deprecated; replaced by `deleteWorktree` (see [Migrating from `wipe.worktrunk`](#migrating-from-wipeworktrunk)) |
+| `ignoreLocks` | bool | Ignore dependency lock-file changes when classifying dirtiness. Defaults to `true`; `--no-ignore-locks` disables it for cleanup and `status` |
+| `checkBusy` | bool | Protect worktrees used by live processes and show `busy` in `status`. Defaults to `true`; `--check-busy` / `--no-check-busy` override it |
 | `effort` | `1`-`3` | How thorough merge detection should be. Defaults to `2`; `--effort` overrides it |
-| `minage` | duration | Minimum age a worktree must have before it may be removed, e.g. `30s`, `2h`, `7d`. Defaults to `0s` (no guard); `--min-age` overrides it |
-| `minsize` | size | Minimum on-disk size a worktree must have before it may be removed, e.g. `512B`, `100K`, `100M`, `2G`. Defaults to `0B` (no guard); `--min-size` overrides it |
+| `minAge` | duration | Minimum age a worktree must have before it may be removed, e.g. `30s`, `2h`, `7d`. Defaults to `0s` (no guard); `--min-age` overrides it |
+| `minSize` | size | Minimum on-disk size a worktree must have before it may be removed, e.g. `512B`, `100K`, `100M`, `2G`. Defaults to `0B` (no guard); `--min-size` overrides it |
 | `jobs` | integer >= 1 | How many read-only git probes analysis may run at once. Defaults to the CPU count; `--jobs` overrides it, `--verbose` forces `1` |
 | `forge` | `true`, `false` or a forge name | Ask the forge about merged or closed pull/merge requests before trying git (see [Forge detection](#forge-detection)). `true` (also `on`, `yes`, `1`, `auto`) identifies the forge from each remote URL; `false` (also `off`, `no`, `0`) disables it; `github`, `gitlab`, `gitea`, `forgejo` (or its alias `codeberg`) forces a kind for self-hosted instances whose host name does not give it away. Off when omitted; `--forge` enables it and `--no-forge` disables it |
+
+### Custom deletion commands
+
+By default, git-wipe removes a worktree with `git worktree remove` and deletes a branch itself, after checking
+that the branch still points at the commit it analyzed. Two optional settings replace these steps with a shell
+command, for example to run a team's own hooks or to use another worktree manager.
+
+- `wipe.deleteWorktree` replaces the removal of each worktree. The command must remove the worktree and leave the
+  branch in place. git-wipe then deletes the branch, as usual, after checking that its tip is unchanged.
+- `wipe.deleteBranch` replaces the deletion of each local branch. It runs after the same tip check.
+  Deletion of remote branches is not affected.
+
+Each setting can be global or repository-local, so one repository can use a different command. A local value
+replaces a global one. To return to Git's own removal in one repository while a global command is set, set a local
+command that runs Git directly: `git wipe config set deleteWorktree 'git worktree remove ${GIT_WIPE_FORCE:+--force} "$GIT_WIPE_WORKTREE"'`.
+
+The command runs through `sh -c`, from the main worktree (or from the repository directory when it is bare),
+never from the worktree being removed. Its standard input is closed, so a command that waits for an answer fails
+instead of hanging. Its output is shown only when it fails. The command receives its target in environment
+variables, not as a template, so quoting stays under your control:
+
+| Variable | Set when | Value |
+|----------|----------|-------|
+| `GIT_WIPE_WORKTREE` | `deleteWorktree` | Path of the worktree to remove |
+| `GIT_WIPE_BRANCH` | The worktree has a branch, and always for `deleteBranch` | Branch name. Unset for a detached or orphan worktree |
+| `GIT_WIPE_TIP` | The branch is known | Commit the branch pointed at when git-wipe judged it safe to delete |
+| `GIT_WIPE_FORCE` | git-wipe decided the removal must be forced | `1`. Set for a worktree that holds changes you chose to force-remove, and for an orphan worktree |
+
+A command that fails (any exit status other than 0) is reported as a failed removal or deletion, and the worktree
+and branch are left as they are. A command that exits with status 0 is also reported as failed when the worktree
+still exists or is still registered with Git, or when the branch still exists.
+
+Things to know:
+
+- `deleteBranch` does not get the atomic check that git-wipe's own deletion applies. To keep that protection, pass
+  the analyzed commit to Git: `git update-ref -d "refs/heads/$GIT_WIPE_BRANCH" "$GIT_WIPE_TIP"`.
+- A `deleteBranch` command also takes over the cleanup of the branch's `branch.<name>` configuration section.
+- If a `deleteWorktree` command deletes the branch itself, git-wipe finds it already gone and does not report an error.
+  The tip check then no longer protects that branch.
+- `--dry-run` shows the command it would run and does not run it. `--no-worktrees` and `--remote-only` never run
+  `deleteWorktree`.
+- The commands are stored in Git configuration and run as shell commands, with the same trust as Git aliases and hooks.
+  Only use them from configuration you control.
+
+<a id="recipe-worktrunk"></a>
+
+#### Recipe: worktrunk
+
+[Worktrunk](https://worktrunk.dev) removes a worktree and runs its pre-remove and post-remove hooks. Its `wt remove`
+command takes a branch name or a path in the same position, so the branch is used when there is one and the path
+otherwise. `--no-delete-branch` leaves the branch for git-wipe, `--foreground` and `--yes` keep the command
+synchronous and non-interactive, and `GIT_WIPE_FORCE` forwards a forced removal:
+
+```sh
+git wipe config set deleteWorktree \
+  'wt remove "${GIT_WIPE_BRANCH:-$GIT_WIPE_WORKTREE}" --foreground --yes --no-delete-branch ${GIT_WIPE_FORCE:+--force}'
+```
+
+#### Recipe: a script with before and after steps
+
+A script can run any steps around the removal. It must not delete the branch, and it must accept a worktree without a branch:
+
+```sh
+#!/bin/sh
+set -eu
+./scripts/before-remove "$GIT_WIPE_WORKTREE"
+git worktree remove ${GIT_WIPE_FORCE:+--force} "$GIT_WIPE_WORKTREE"
+./scripts/after-remove "$GIT_WIPE_WORKTREE"
+```
+
+```sh
+git wipe config set deleteWorktree ./scripts/remove-worktree
+```
+
+A task runner works the same way, as long as the task accepts the worktree path (`GIT_WIPE_WORKTREE`) for worktrees
+without a branch, forces the removal when `GIT_WIPE_FORCE` is set, and keeps the branch.
+
+Dedicated before and after settings are not available. See [issue #145](https://github.com/noirbizarre/git-wipe/issues/145).
+
+#### Migrating from `wipe.worktrunk`
+
+`wipe.worktrunk` is deprecated. git-wipe no longer detects a `[worktrunk]` section, no longer asks whether to use
+worktrunk, and no longer accepts `--worktrunk` or `--no-worktrunk`.
+
+- `wipe.worktrunk = true` still works for now. git-wipe runs the worktrunk recipe above as the removal command and prints
+  a warning that names it.
+- `wipe.worktrunk = false` has no effect and prints a warning. Unset it with `git wipe config unset worktrunk`.
+- `wipe.deleteWorktree`, when set, takes precedence; `wipe.worktrunk` is then ignored with a warning.
+- `git wipe setup` offers to replace `wipe.worktrunk = true` with the equivalent `wipe.deleteWorktree` command,
+  and drops `wipe.worktrunk = false`. A value inherited from global configuration is not removed: unset it with
+  `git wipe config unset --global worktrunk`.
 
 ### Dependency lock files and session markers
 
@@ -486,29 +582,29 @@ git wipe --no-ignore-locks
 git wipe status --no-ignore-locks
 
 # Store the preference (accepts the usual Git boolean spellings)
-git wipe config set ignorelocks false
-# Equivalent: git config wipe.ignorelocks false
+git wipe config set ignoreLocks false
+# Equivalent: git config wipe.ignoreLocks false
 
 # Restore the default
-git wipe config unset ignorelocks
+git wipe config unset ignoreLocks
 ```
 
-Precedence is CLI, then `wipe.ignorelocks` in Git configuration, then the enabled default.
+Precedence is CLI, then `wipe.ignoreLocks` in Git configuration, then the enabled default.
 The setting is a boolean; it does not customize the built-in filename list.
 
 ### Remote deletion preferences
 
 Remote selection authorizes deleting branches **on the remote repositories**, not just local remote-tracking refs.
-Selecting no remotes during setup stores `wipe.noremote=true`, so remote deletion is never proposed.
+Selecting no remotes during setup stores `wipe.noRemote=true`, so remote deletion is never proposed.
 Setup without any available remotes also disables remote deletion, including for remotes added later.
 
 ```sh
 # Disable remote deletion globally
-git wipe config set --global noremote true
+git wipe config set --global noRemote true
 
 # Disable or enable it for this repository
-git wipe config set noremote true
-git wipe config set noremote false
+git wipe config set noRemote true
+git wipe config set noRemote false
 
 # Override the preference for one run, still cleaning local branches and worktrees
 git wipe --remote origin
@@ -525,19 +621,14 @@ It does not change fetching: fetch/prune still uses `wipe.remote`, or all remote
 
 Choosing remotes in setup explicitly enables remote deletion locally, overriding a global disable.
 `config add remote` and `config set remote` only edit the destination list; use
-`git wipe config set noremote false` to enable deletion explicitly.
-Removing entries from the remote list does not disable deletion; use `noremote true`.
-Existing configurations without `noremote` keep their previous deletion behavior.
+`git wipe config set noRemote false` to enable deletion explicitly.
+Removing entries from the remote list does not disable deletion; use `noRemote true`.
+Existing configurations without `noRemote` keep their previous deletion behavior.
 
 Any inherited `[wipe]` setting counts as configuration and bypasses first-run setup.
-Setting only global `noremote` does not configure protected branches: run `git wipe setup` in each repository
+Setting only global `noRemote` does not configure protected branches: run `git wipe setup` in each repository
 to choose protection and deletion preferences. Multi-value remote settings accumulate across Git config scopes;
 `--remote` replaces the whole deletion list for a single invocation.
-
-When `worktrunk` is unset, git-wipe enables it only if the repository has a
-`[worktrunk]` config section **and** `wt` is on `$PATH`; it then asks once per
-run before using it, and enables it without asking under `--yes`. If either
-condition is missing, worktrunk is not used.
 
 Individual branches can also be protected via the standard `[branch]`
 config namespace:
@@ -646,9 +737,9 @@ git wipe --forge --forge-repo upstream --forge-repo https://github.com/team/othe
 git wipe status --forge --forge-repo https://gitlab.com/group/subgroup/project.git
 
 # Persist a list; set replaces the list, add/remove edit individual entries
-git wipe config set forgerepo upstream
-git wipe config add forgerepo https://gitlab.com/group/project.git
-git wipe config remove forgerepo https://gitlab.com/group/project.git
+git wipe config set forgeRepo upstream
+git wipe config add forgeRepo https://gitlab.com/group/project.git
+git wipe config remove forgeRepo https://gitlab.com/group/project.git
 ```
 
 A CLI selector list replaces the entire configured list. Selectors alone do not
@@ -715,7 +806,8 @@ setup wizard runs automatically:
 3. Asks for branch patterns to ignore entirely (e.g. `wip/*`)
 4. Lists available remotes and asks which remote repositories to delete branches from; selecting none disables
    remote deletion while keeping fetching and local cleanup
-5. If [worktrunk](https://worktrunk.dev) (`wt`) is detected on `$PATH`, asks whether to use it for worktree removal
+5. If the deprecated `wipe.worktrunk = true` is set, offers to replace it with a `wipe.deleteWorktree` command
+   (see [Migrating from `wipe.worktrunk`](#migrating-from-wipeworktrunk)); otherwise asks nothing about worktree removal
 6. If a remote points at a known forge (GitHub, GitLab, Gitea or Forgejo, recognised from its URL alone, with no
    network access), asks whether to enable [forge detection](#forge-detection). With remotes on different forges,
    the question lists each detected forge provider once, without remote names. Declining, or having no recognisable
@@ -724,9 +816,9 @@ setup wizard runs automatically:
 
 When re-run on an already configured repository, every step is pre-filled from
 the current settings (protected branches and patterns, ignored patterns,
-remotes, worktrunk and forge), so pressing Enter at each step saves the same
-configuration. Settings the wizard does not ask about (`effort`, `minage`,
-`minsize`, `jobs`, `ignorelocks`) are kept as they are.
+remotes and forge), so pressing Enter at each step saves the same
+configuration. Settings the wizard does not ask about (`effort`, `minAge`,
+`minSize`, `jobs`, `ignoreLocks`, `deleteWorktree`, `deleteBranch`) are kept as they are.
 
 ## How it works
 
@@ -792,7 +884,7 @@ does not justify deleting a branch on the remote.
   Both guards are disabled by default.
 - **Removal:** selected branches are deleted after worktree removal and safeguards, even if their commits are absent
   from protected targets (possible for closed requests or deleted upstreams).
-  When enabled, [worktrunk](https://worktrunk.dev) handles removal and its hooks; otherwise git-wipe uses Git directly.
+  Worktrees are removed with `git worktree remove` unless a [custom deletion command](#custom-deletion-commands) is set.
 
 ## Development
 

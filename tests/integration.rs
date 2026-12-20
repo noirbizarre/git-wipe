@@ -16,58 +16,60 @@ use common::{
 
 // ── CLI basics ───────────────────────────────────────────────────────
 
+/// Configured commands run through `sh`, which is not assumed on other platforms.
+#[cfg(not(unix))]
+fn use_worktree_command(_dir: &TempDir) {}
+
+/// Replace `git worktree remove` with an equivalent shell command.
+///
+/// Lets a test cover the configured-command path with only Git installed. The
+/// command also exercises what git-wipe promises: the path and the force
+/// decision arrive as environment variables.
+#[cfg(unix)]
+fn use_worktree_command(dir: &TempDir) {
+    assert!(
+        StdCommand::new("git")
+            .args([
+                "config",
+                "wipe.deleteWorktree",
+                "git worktree remove ${GIT_WIPE_FORCE:+--force} \"$GIT_WIPE_WORKTREE\"",
+            ])
+            .current_dir(dir.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
 #[cfg(unix)]
 #[test]
-fn cleanup_without_worktree_removal_does_not_require_the_configured_worktrunk_backend() {
+fn cleanup_without_worktree_removal_never_runs_the_configured_worktree_command() {
     let dir = init_repo();
     configure(&dir);
     add_branches(&dir);
     let wt = add_merged_worktree(&dir, "feature/checkout", "checkout");
     // Keep this checkout out of branch deletion while exercising both cleanup modes.
-    assert!(
-        StdCommand::new("git")
-            .args(["config", "branch.feature/checkout.wipe-protected", "true"])
-            .current_dir(dir.path())
-            .status()
-            .unwrap()
-            .success()
-    );
-    assert!(
-        StdCommand::new("git")
-            .args(["config", "wipe.worktrunk", "true"])
-            .current_dir(dir.path())
-            .status()
-            .unwrap()
-            .success()
-    );
-    // Restrict only the child's PATH: Git is usable, but an installed wt cannot leak in.
-    let bin = tempfile::tempdir().unwrap();
-    let git = std::env::split_paths(&std::env::var_os("PATH").unwrap())
-        .map(|path| path.join("git"))
-        .find(|path| path.is_file())
-        .unwrap()
-        .canonicalize()
-        .unwrap();
-    std::os::unix::fs::symlink(git, bin.path().join("git")).unwrap();
-    assert!(
-        StdCommand::new("wt")
-            .env("PATH", bin.path())
-            .output()
-            .is_err()
-    );
+    for (key, value) in [
+        ("branch.feature/checkout.wipe-protected", "true"),
+        // A command that fails if it runs: only a mode that removes worktrees may reach it.
+        ("wipe.deleteWorktree", "echo cannot remove >&2; exit 1"),
+    ] {
+        assert!(
+            StdCommand::new("git")
+                .args(["config", key, value])
+                .current_dir(dir.path())
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
     let run = |extra: &[&str]| {
         let mut cmd = Command::new(assert_cmd::cargo::cargo_bin!("git-wipe"));
         cmd.current_dir(dir.path())
-            .env("PATH", bin.path())
             .args(["--json", "--no-fetch", "--no-pull"])
             .args(extra);
         cmd
     };
-    // Prove that the fixture would reject an operation that needs this backend.
-    run(&[])
-        .assert()
-        .failure()
-        .stdout(predicate::str::contains("not found on $PATH"));
     for mode in ["--remote-only", "--no-worktrees"] {
         let output = run(&[mode]).assert().success().get_output().clone();
         let doc: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -79,6 +81,167 @@ fn cleanup_without_worktree_removal_does_not_require_the_configured_worktrunk_ba
             "{doc}"
         );
     }
+    // Prove that the fixture would reject an operation that does remove worktrees.
+    assert!(
+        StdCommand::new("git")
+            .args([
+                "config",
+                "--unset",
+                "branch.feature/checkout.wipe-protected"
+            ])
+            .current_dir(dir.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    let output = run(&[]).assert().get_output().clone();
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(text.contains("cannot remove"), "{text}");
+    assert!(wt.exists());
+}
+
+/// Run a git command in `dir` and fail the test if it does not succeed.
+#[cfg(unix)]
+fn git_ok(dir: &TempDir, args: &[&str]) {
+    assert!(
+        StdCommand::new("git")
+            .args(args)
+            .current_dir(dir.path())
+            .status()
+            .unwrap()
+            .success(),
+        "git {args:?}"
+    );
+}
+
+/// A repository with one merged worktree, and a fake `wt` that records its
+/// arguments and removes the worktree the way a real one would.
+#[cfg(unix)]
+fn deprecated_worktrunk_fixture() -> (TempDir, std::path::PathBuf, TempDir) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = init_repo();
+    configure(&dir);
+    let wt = add_merged_worktree(&dir, "feature/done-wt", "linked");
+    let bin = tempfile::tempdir().unwrap();
+    let script = bin.path().join("wt");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$WT_LOG\"\nexec git worktree remove \"$GIT_WIPE_WORKTREE\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    (dir, wt, bin)
+}
+
+#[cfg(unix)]
+fn clean_with_fake_wt(dir: &TempDir, bin: &TempDir) -> (std::process::Output, std::path::PathBuf) {
+    let log = bin.path().join("wt.log");
+    let path = std::env::join_paths(
+        std::iter::once(bin.path().to_path_buf())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let output = StdCommand::new(assert_cmd::cargo::cargo_bin!("git-wipe"))
+        .current_dir(dir.path())
+        .env("PATH", path)
+        .env("WT_LOG", &log)
+        .args([
+            "--yes",
+            "--no-color",
+            "--local-only",
+            "--no-fetch",
+            "--no-pull",
+        ])
+        .output()
+        .unwrap();
+    (output, log)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_deprecated_worktrunk_setting_warns_and_still_runs_wt_remove() {
+    let (dir, wt, bin) = deprecated_worktrunk_fixture();
+    git_ok(&dir, &["config", "wipe.worktrunk", "true"]);
+
+    let (output, log) = clean_with_fake_wt(&dir, &bin);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{output:?}");
+    assert!(stderr.contains("wipe.worktrunk is deprecated"), "{stderr}");
+    assert!(stderr.contains("git wipe setup"), "{stderr}");
+    assert_eq!(
+        std::fs::read_to_string(log).unwrap(),
+        "remove\nfeature/done-wt\n--foreground\n--yes\n--no-delete-branch\n"
+    );
+    assert!(!wt.exists());
+    assert!(!git_branches(&dir).contains(&"feature/done-wt".to_string()));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_deprecated_worktrunk_false_warns_and_leaves_removal_to_git() {
+    let (dir, wt, bin) = deprecated_worktrunk_fixture();
+    git_ok(&dir, &["config", "wipe.worktrunk", "false"]);
+
+    let (output, log) = clean_with_fake_wt(&dir, &bin);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        stderr.contains("wipe.worktrunk is deprecated and has no effect"),
+        "{stderr}"
+    );
+    assert!(!log.exists(), "wt must not run");
+    assert!(!wt.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_delete_worktree_command_takes_precedence_over_the_deprecated_setting() {
+    let (dir, wt, bin) = deprecated_worktrunk_fixture();
+    git_ok(&dir, &["config", "wipe.worktrunk", "true"]);
+    git_ok(
+        &dir,
+        &[
+            "config",
+            "wipe.deleteWorktree",
+            "git worktree remove \"$GIT_WIPE_WORKTREE\"",
+        ],
+    );
+
+    let (output, log) = clean_with_fake_wt(&dir, &bin);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        stderr.contains("is ignored because wipe.deleteWorktree is set"),
+        "{stderr}"
+    );
+    assert!(!log.exists(), "wt must not run");
+    assert!(!wt.exists());
+}
+
+#[test]
+fn delete_commands_are_configured_in_any_case_and_must_not_be_empty() {
+    let dir = init_repo();
+    configure(&dir);
+    for (key, target) in [
+        ("deleteWorktree", "wipe.deleteworktree"),
+        ("DELETEBRANCH", "wipe.deletebranch"),
+    ] {
+        let doc = json_output(&dir, &["config", "set", key, "echo hi", "--json"]);
+        assert_eq!(doc["target"], target, "{doc}");
+    }
+    let list = json_output(&dir, &["config", "list", "--json"]);
+    assert_eq!(list["delete_worktree"], "echo hi", "{list}");
+    assert_eq!(list["delete_branch"], "echo hi", "{list}");
+    Command::new(assert_cmd::cargo::cargo_bin!("git-wipe"))
+        .current_dir(dir.path())
+        .args(["config", "set", "deleteWorktree", "  "])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("use a shell command"));
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
@@ -123,18 +286,15 @@ mod busy_worktrees {
 
     #[test]
     fn unusual_worktree_paths_keep_busy_guards_locks_and_removal_on_the_exact_path() {
-        for backend in ["--no-worktrunk", "--worktrunk"] {
-            if backend == "--worktrunk"
-                && !StdCommand::new("wt")
-                    .arg("--version")
-                    .output()
-                    .is_ok_and(|out| out.status.success())
-            {
-                continue;
-            }
+        // Both the built-in removal and a configured command must keep the exact path,
+        // which here includes a newline that only an environment variable carries intact.
+        for custom in [false, true] {
             for orphan in [false, true] {
                 let dir = init_repo();
                 configure(&dir);
+                if custom {
+                    use_worktree_command(&dir);
+                }
                 let wt = add_merged_worktree(
                     &dir,
                     "feature/weird",
@@ -164,7 +324,7 @@ mod busy_worktrees {
                         .unwrap()
                         .success()
                 );
-                let doc = cleanup(&dir, &[backend]);
+                let doc = cleanup(&dir, &[]);
                 assert_eq!(
                     doc["local"]["worktrees"][0]["path"],
                     wt.to_str().unwrap(),
@@ -173,30 +333,13 @@ mod busy_worktrees {
                 assert_eq!(doc["local"]["worktrees"][0]["status"], "busy", "{doc}");
                 assert!(wt.exists());
                 drop(child);
-                let preview = cleanup(&dir, &[backend, "--dry-run"]);
+                let preview = cleanup(&dir, &["--dry-run"]);
                 assert_eq!(
                     preview["local"]["worktrees"][0]["status"], "dry_run",
                     "{preview}"
                 );
                 assert!(wt.exists());
-                let mut removed = cleanup(&dir, &[backend]);
-                if backend == "--worktrunk"
-                    && removed["local"]["worktrees"][0]["status"] == "failed"
-                {
-                    // Worktrunk 0.83's submodule probe cannot handle this newline path.
-                    // Its refusal must retain the checkout/ref; Git remains an explicit retry.
-                    assert!(
-                        removed["errors"]
-                            .to_string()
-                            .contains("git submodule foreach"),
-                        "{removed}"
-                    );
-                    assert!(wt.exists());
-                    if !orphan {
-                        assert!(git_branches(&dir).contains(&"feature/weird".into()));
-                    }
-                    removed = cleanup(&dir, &["--no-worktrunk"]);
-                }
+                let removed = cleanup(&dir, &[]);
                 assert_eq!(
                     removed["local"]["worktrees"][0]["path"],
                     wt.to_str().unwrap(),
@@ -214,17 +357,12 @@ mod busy_worktrees {
 
     #[test]
     fn busy_worktrees_survive_yes_json_and_dry_run_until_explicit_force() {
-        for backend in ["--no-worktrunk", "--worktrunk"] {
-            if backend == "--worktrunk"
-                && !StdCommand::new("wt")
-                    .arg("--version")
-                    .output()
-                    .is_ok_and(|o| o.status.success())
-            {
-                continue;
-            }
+        for custom in [false, true] {
             let dir = init_repo();
             configure(&dir);
+            if custom {
+                use_worktree_command(&dir);
+            }
             let wt = add_merged_worktree(&dir, "feature/busy", "busy");
             let child = sleep_at(&wt);
             let output = Command::new(assert_cmd::cargo::cargo_bin!("git-wipe"))
@@ -235,7 +373,6 @@ mod busy_worktrees {
                     "--no-pull",
                     "--local-only",
                     "--no-color",
-                    backend,
                 ])
                 .assert()
                 .success()
@@ -250,7 +387,7 @@ mod busy_worktrees {
                 text.contains(&child.0.id().to_string()) && text.contains("sleep"),
                 "{text}"
             );
-            for extra in [vec![backend], vec![backend, "--dry-run"]] {
+            for extra in [vec![], vec!["--dry-run"]] {
                 let doc = cleanup(&dir, &extra);
                 assert_eq!(doc["local"]["worktrees"][0]["status"], "busy", "{doc}");
                 assert!(wt.exists());
@@ -260,11 +397,11 @@ mod busy_worktrees {
                 ("--min-age", "1w", "too_young"),
                 ("--min-size", "2G", "too_small"),
             ] {
-                let doc = cleanup(&dir, &[backend, "--force", flag, value]);
+                let doc = cleanup(&dir, &["--force", flag, value]);
                 assert_eq!(doc["local"]["worktrees"][0]["status"], expected, "{doc}");
                 assert!(wt.exists());
             }
-            let doc = cleanup(&dir, &[backend, "--force"]);
+            let doc = cleanup(&dir, &["--force"]);
             assert!(!wt.exists(), "{doc}");
         }
     }
@@ -404,7 +541,6 @@ mod busy_worktrees {
                 "--local-only",
                 "--no-fetch",
                 "--no-pull",
-                "--no-worktrunk",
             ];
             if no_color {
                 args.push("--no-color");
@@ -666,7 +802,6 @@ fn shared_worktree_warnings_color_only_terminal_output() {
             "--local-only",
             "--no-fetch",
             "--no-pull",
-            "--no-worktrunk",
         ],
     ] {
         let (success, text) = output_in_terminal(dir.path(), &command, &[("FORCE_COLOR", "1")]);
@@ -714,7 +849,7 @@ fn failed_fetches_color_the_target_red_without_quotes() {
         .unwrap();
     assert!(remote.status.success());
     for no_color in [false, true] {
-        let mut args = vec!["--yes", "--remote-only", "--no-pull", "--no-worktrunk"];
+        let mut args = vec!["--yes", "--remote-only", "--no-pull"];
         if no_color {
             args.push("--no-color");
         }
@@ -966,7 +1101,6 @@ fn orphan_protection_follows_recorded_names_while_an_eligible_orphan_is_removed(
             "--no-fetch",
             "--no-pull",
             "--local-only",
-            "--no-worktrunk",
         ])
         .assert()
         .success()
@@ -1026,7 +1160,6 @@ fn dirty_orphan_worktrees_require_force_in_unattended_runs() {
                     "--no-fetch",
                     "--no-pull",
                     "--local-only",
-                    "--no-worktrunk",
                 ]);
                 if json {
                     cmd.arg("--json");
@@ -2051,9 +2184,7 @@ fn disabled_remote_deletion_keeps_remote_branches_and_still_fetches_and_cleans_l
         remote_policy_git(&work, &["push", "origin", "feature/done"]);
         remote_policy_git(&work, &["config", "wipe.noremote", "true"]);
         let mut command = Command::cargo_bin("git-wipe").unwrap();
-        command
-            .current_dir(&work)
-            .args(["--json", "--no-pull", "--no-worktrunk"]);
+        command.current_dir(&work).args(["--json", "--no-pull"]);
         if dry_run {
             command.arg("--dry-run");
         }
@@ -2108,7 +2239,6 @@ fn explicit_remote_overrides_replace_deletion_scope_without_changing_fetch_or_lo
         command.current_dir(&work).args([
             "--json",
             "--no-pull",
-            "--no-worktrunk",
             "--remote",
             "upstream",
             "--remote",
@@ -2153,10 +2283,7 @@ fn invalid_remote_deletion_overrides_fail_before_fetching_or_deleting_local_bran
     ] {
         for json in [false, true] {
             let mut command = Command::cargo_bin("git-wipe").unwrap();
-            command
-                .current_dir(&work)
-                .args(["--yes", "--no-worktrunk"])
-                .args(&args);
+            command.current_dir(&work).args(["--yes"]).args(&args);
             if json {
                 command.arg("--json");
                 let output = command.assert().failure().get_output().stdout.clone();
@@ -2208,14 +2335,9 @@ fn configuring_remotes_preserves_an_inherited_disable_until_explicitly_enabled()
         assert_eq!(report["configured"], true);
         assert_eq!(report["no_remote"], true);
         assert_eq!(report["protected"], serde_json::json!([]));
-        let preview: serde_json::Value = serde_json::from_slice(&run(&[
-            "--json",
-            "--dry-run",
-            "--no-fetch",
-            "--no-pull",
-            "--no-worktrunk",
-        ]))
-        .unwrap();
+        let preview: serde_json::Value =
+            serde_json::from_slice(&run(&["--json", "--dry-run", "--no-fetch", "--no-pull"]))
+                .unwrap();
         assert_eq!(preview["remotes_skipped"], true);
         run(&args);
         let report: serde_json::Value =
@@ -2266,14 +2388,8 @@ fn valueless_global_no_remote_disables_deletion_and_an_empty_local_value_overrid
     let report: serde_json::Value =
         serde_json::from_slice(&run(&["config", "list", "--json"])).unwrap();
     assert_eq!(report["no_remote"], true);
-    let preview: serde_json::Value = serde_json::from_slice(&run(&[
-        "--json",
-        "--dry-run",
-        "--no-fetch",
-        "--no-pull",
-        "--no-worktrunk",
-    ]))
-    .unwrap();
+    let preview: serde_json::Value =
+        serde_json::from_slice(&run(&["--json", "--dry-run", "--no-fetch", "--no-pull"])).unwrap();
     assert_eq!(preview["remotes_skipped"], true);
     remote_policy_git(dir.path(), &["config", "--local", "wipe.noremote", ""]);
     let report: serde_json::Value =
@@ -2727,20 +2843,10 @@ fn configure_lock_fixture(dir: &tempfile::TempDir) {
 }
 
 #[test]
-fn yes_removes_lock_only_worktrees_with_git_and_worktrunk() {
-    for backend in ["--no-worktrunk", "--worktrunk"] {
-        // Match existing real-worktrunk tests: its Windows cross-filesystem fallback
-        // leaves the checkout in place, independently of lock-file classification.
-        if cfg!(not(unix)) && backend == "--worktrunk" {
-            continue;
-        }
-        if backend == "--worktrunk"
-            && !StdCommand::new("wt")
-                .arg("--version")
-                .output()
-                .is_ok_and(|output| output.status.success())
-        {
-            eprintln!("skipping: worktrunk (`wt`) not available on PATH");
+fn yes_removes_lock_only_worktrees_with_git_and_with_a_configured_command() {
+    for custom in [false, true] {
+        // The configured command runs through `sh`, which is not assumed on other platforms.
+        if custom && cfg!(not(unix)) {
             continue;
         }
         for state in ["untracked", "modified", "staged", "deleted"] {
@@ -2759,6 +2865,9 @@ fn yes_removes_lock_only_worktrees_with_git_and_worktrunk() {
                         .status
                         .success()
                 );
+            }
+            if custom {
+                use_worktree_command(&dir);
             }
             let wt = add_merged_worktree(&dir, "feature/locks", "wt-locks");
             let file = if state == "untracked" {
@@ -2782,11 +2891,8 @@ fn yes_removes_lock_only_worktrees_with_git_and_worktrunk() {
                         .success()
                 );
             }
-            let doc = json_output(
-                &dir,
-                &["--json", "--no-fetch", "--no-pull", "--local-only", backend],
-            );
-            assert!(!wt.exists(), "{backend} {state}: {doc}");
+            let doc = json_output(&dir, &["--json", "--no-fetch", "--no-pull", "--local-only"]);
+            assert!(!wt.exists(), "custom command: {custom}, {state}: {doc}");
             assert_eq!(doc["summary"]["worktrees_removed"], 1, "{doc}");
             assert!(!git_branches(&dir).contains(&"feature/locks".to_string()));
         }
@@ -2849,7 +2955,6 @@ fn fresh_ignored_churn_still_protects_an_old_worktree_with_min_age() {
             "--no-fetch",
             "--no-pull",
             "--local-only",
-            "--no-worktrunk",
             "--min-age",
             "1d",
         ];
@@ -2899,13 +3004,7 @@ fn strict_lock_policy_and_real_edits_preserve_worktrees() {
                 false
             );
         }
-        let mut args = vec![
-            "--json",
-            "--no-fetch",
-            "--no-pull",
-            "--local-only",
-            "--no-worktrunk",
-        ];
+        let mut args = vec!["--json", "--no-fetch", "--no-pull", "--local-only"];
         if policy == "cli" {
             args.push("--no-ignore-locks");
         }
@@ -2931,13 +3030,7 @@ fn session_markers_remain_disposable_under_both_lock_opt_outs() {
                 .assert()
                 .success();
         }
-        let mut args = vec![
-            "--json",
-            "--no-fetch",
-            "--no-pull",
-            "--local-only",
-            "--no-worktrunk",
-        ];
+        let mut args = vec!["--json", "--no-fetch", "--no-pull", "--local-only"];
         if opt_out == "cli" {
             args.push("--no-ignore-locks");
         }
@@ -2977,13 +3070,7 @@ fn orphan_lock_churn_is_disposable_but_real_staged_edits_survive() {
                 .status
                 .success()
         );
-        let mut args = vec![
-            "--json",
-            "--no-fetch",
-            "--no-pull",
-            "--local-only",
-            "--no-worktrunk",
-        ];
+        let mut args = vec!["--json", "--no-fetch", "--no-pull", "--local-only"];
         if strict {
             args.push("--no-ignore-locks");
         }
@@ -3040,7 +3127,6 @@ fn inventory_and_dry_run_share_lock_policy_without_mutating_files() {
             "--no-fetch",
             "--no-pull",
             "--local-only",
-            "--no-worktrunk",
         ],
     );
     assert_eq!(repo_state(dir.path()), before);
@@ -3221,12 +3307,9 @@ fn pull_fetches_only_eligible_upstreams_in_every_checkout_location() {
                     &["update-ref", "refs/heads/ignored-sibling", &advanced],
                 );
                 let mut command = Command::cargo_bin("git-wipe").unwrap();
-                command.current_dir(&work).args([
-                    "-y",
-                    "--json",
-                    "--remote-only",
-                    "--no-worktrunk",
-                ]);
+                command
+                    .current_dir(&work)
+                    .args(["-y", "--json", "--remote-only"]);
                 if no_fetch {
                     command.arg("--no-fetch");
                 }
@@ -3289,13 +3372,7 @@ fn pull_refuses_divergence_in_every_checkout_location() {
         let out = Command::cargo_bin("git-wipe")
             .unwrap()
             .current_dir(&work)
-            .args([
-                "-y",
-                "--json",
-                "--no-fetch",
-                "--remote-only",
-                "--no-worktrunk",
-            ])
+            .args(["-y", "--json", "--no-fetch", "--remote-only"])
             .output()
             .unwrap();
         let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -3360,45 +3437,35 @@ fn assert_non_utf8_worktree_preflight(stale_metadata: bool) {
     }
     let before = git_rev_parse(&work, "origin/main");
     advance_remote_branch(&bare, dir.path());
-    for backend in ["--no-worktrunk", "--worktrunk"] {
-        if backend == "--worktrunk"
-            && !StdCommand::new("wt")
-                .arg("--version")
-                .output()
-                .is_ok_and(|out| out.status.success())
-        {
-            continue;
-        }
-        let out = Command::cargo_bin("git-wipe")
-            .unwrap()
-            .current_dir(&work)
-            .args(["-y", "--force", "--json", backend])
-            .assert()
-            .failure()
-            .get_output()
-            .clone();
-        let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-        let text = doc.to_string();
-        assert!(
-            text.contains("not valid UTF-8") && text.contains("git worktree move"),
-            "{doc}"
-        );
-        assert_eq!(git_rev_parse(&work, "origin/main"), before);
-        assert_eq!(git_rev_parse(&work, "also-merged"), before);
-        assert_eq!(git_rev_parse(&work, "feature/invalid"), before);
-        assert!(wt.exists());
-        let inventory = StdCommand::new("git")
-            .args(["worktree", "list", "--porcelain", "-z"])
-            .current_dir(&work)
-            .output()
-            .unwrap();
-        assert!(
-            inventory
-                .stdout
-                .windows(b"locked pid 4294967295\0".len())
-                .any(|part| part == b"locked pid 4294967295\0")
-        );
-    }
+    let out = Command::cargo_bin("git-wipe")
+        .unwrap()
+        .current_dir(&work)
+        .args(["-y", "--force", "--json"])
+        .assert()
+        .failure()
+        .get_output()
+        .clone();
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let text = doc.to_string();
+    assert!(
+        text.contains("not valid UTF-8") && text.contains("git worktree move"),
+        "{doc}"
+    );
+    assert_eq!(git_rev_parse(&work, "origin/main"), before);
+    assert_eq!(git_rev_parse(&work, "also-merged"), before);
+    assert_eq!(git_rev_parse(&work, "feature/invalid"), before);
+    assert!(wt.exists());
+    let inventory = StdCommand::new("git")
+        .args(["worktree", "list", "--porcelain", "-z"])
+        .current_dir(&work)
+        .output()
+        .unwrap();
+    assert!(
+        inventory
+            .stdout
+            .windows(b"locked pid 4294967295\0".len())
+            .any(|part| part == b"locked pid 4294967295\0")
+    );
 }
 
 #[test]
@@ -3430,7 +3497,6 @@ fn forced_git_colors_and_symbolic_aliases_do_not_change_quick_branch_discovery()
                 "--no-pull",
                 "--effort",
                 "1",
-                "--no-worktrunk",
             ])
             .assert()
             .success()
@@ -3514,7 +3580,7 @@ fn redirected_progress_emits_each_final_result_once_and_json_stays_quiet() {
     for extra in [vec![], vec!["--verbose"], vec!["--json"]] {
         let output = Command::cargo_bin("git-wipe")
             .unwrap()
-            .args(["-y", "--local-only", "--no-worktrunk", "--no-color"])
+            .args(["-y", "--local-only", "--no-color"])
             .args(&extra)
             .current_dir(&work_path)
             .output()
@@ -4451,10 +4517,9 @@ fn config_list_json_reports_values() {
         doc["remotes"].is_null(),
         "no configured remote means all remotes"
     );
-    assert!(
-        doc["worktrunk"].is_null(),
-        "unset worktrunk means auto-detect"
-    );
+    for key in ["worktrunk", "delete_worktree", "delete_branch"] {
+        assert!(doc[key].is_null(), "unset {key} means the built-in default");
+    }
 }
 
 #[test]

@@ -426,14 +426,7 @@ fn yes_deletes_closed_unmerged_branches_their_clean_worktrees_and_remote_branche
     let output = Command::cargo_bin("git-wipe")
         .unwrap()
         .current_dir(p)
-        .args([
-            "--json",
-            "--yes",
-            "--no-fetch",
-            "--no-pull",
-            "--no-worktrunk",
-            "--forge",
-        ])
+        .args(["--json", "--yes", "--no-fetch", "--no-pull", "--forge"])
         .env("GIT_WIPE_FORGE_API_URL", &forge.url)
         .env("GITHUB_TOKEN", "t0k3n")
         .output()
@@ -505,7 +498,6 @@ fn closed_requests_keep_existing_worktree_safeguards_under_yes() {
                 "--local-only",
                 "--no-fetch",
                 "--no-pull",
-                "--no-worktrunk",
                 "--forge",
             ])
             .args(args)

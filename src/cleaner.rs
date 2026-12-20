@@ -26,6 +26,7 @@ use crate::report::{
 };
 use crate::size::{Size, format_bytes};
 use crate::ui::{Ui, tilde_path};
+use crate::user_command;
 use crate::worktrees::{find_orphan_worktrees, is_too_young, worktree_size};
 
 /// Report a failed operation to both the user and the JSON report.
@@ -70,7 +71,10 @@ pub struct CleanerOptions {
     pub remotes: Vec<String>,
     pub no_worktrees: bool,
     pub delete_gone: bool,
-    pub use_worktrunk: bool,
+    /// Shell command replacing `git worktree remove`; `None` uses Git.
+    pub delete_worktree: Option<String>,
+    /// Shell command replacing the checked local branch deletion; `None` uses Git.
+    pub delete_branch: Option<String>,
     /// How thorough merge detection should be.
     pub effort: Effort,
     /// Whether the forge is asked about merged or closed pull/merge requests first.
@@ -975,9 +979,9 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                             }
                         }
                         if opts.dry_run {
-                            ui.dry_run(&format!(
-                                "Would remove worktree {}.",
-                                console::style(tilde_path(&wt.path)).for_stderr().cyan()
+                            ui.dry_run(&would_remove_worktree(
+                                &wt.path,
+                                opts.delete_worktree.as_deref(),
                             ));
                             report.local.worktrees.push(WorktreeEntry {
                                 path: path_string(&wt.path),
@@ -997,7 +1001,7 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                                     remove_worktree(
                                         git,
                                         wt,
-                                        opts.use_worktrunk,
+                                        opts.delete_worktree.as_deref(),
                                         force,
                                         !opts.no_ignore_locks,
                                         false,
@@ -1097,9 +1101,9 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                         }
                     }
                     if opts.dry_run {
-                        ui.dry_run(&format!(
-                            "Would remove worktree {}.",
-                            console::style(tilde_path(&wt.path)).for_stderr().cyan()
+                        ui.dry_run(&would_remove_worktree(
+                            &wt.path,
+                            opts.delete_worktree.as_deref(),
                         ));
                         report.local.worktrees.push(WorktreeEntry {
                             path: path_string(&wt.path),
@@ -1119,7 +1123,7 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                                 remove_worktree(
                                     git,
                                     wt,
-                                    opts.use_worktrunk,
+                                    opts.delete_worktree.as_deref(),
                                     force,
                                     !opts.no_ignore_locks,
                                     true,
@@ -1185,14 +1189,35 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                     continue;
                 }
                 if opts.dry_run {
-                    ui.dry_run(&format!(
-                        "Would delete local branch {}.",
-                        console::style(branch).for_stderr().cyan()
-                    ));
+                    ui.dry_run(&match opts.delete_branch.as_deref() {
+                        Some(command) => format!(
+                            "Would delete local branch {} with `{command}`.",
+                            console::style(branch).for_stderr().cyan()
+                        ),
+                        None => format!(
+                            "Would delete local branch {}.",
+                            console::style(branch).for_stderr().cyan()
+                        ),
+                    });
                     branch_status.insert(branch.clone(), ItemStatus::DryRun);
                     continue;
                 }
-                match git.branch_delete(branch, &expected_tips[branch]) {
+                // A worktree command that deleted the branch itself has done our work;
+                // anything else that removed the ref is still reported by the checked path.
+                let removed_with_worktree = opts.delete_worktree.is_some()
+                    && wt_map.contains_key(branch)
+                    && git.branch_exists(branch).is_ok_and(|exists| !exists);
+                let result = if removed_with_worktree {
+                    Ok(())
+                } else {
+                    delete_branch(
+                        git,
+                        branch,
+                        &expected_tips[branch],
+                        opts.delete_branch.as_deref(),
+                    )
+                };
+                match result {
                     Ok(()) => {
                         total_deleted += 1;
                         branch_status.insert(branch.clone(), ItemStatus::Deleted);
@@ -1613,14 +1638,54 @@ fn format_too_small_skip_message(wt: &Worktree, min_size: Size) -> String {
     )
 }
 
-/// Remove a single worktree, optionally using worktrunk to trigger hooks.
+/// The dry-run line for a worktree removal.
+fn would_remove_worktree(path: &Path, command: Option<&str>) -> String {
+    let path = console::style(tilde_path(path)).for_stderr().cyan();
+    match command {
+        Some(command) => format!("Would remove worktree {path} with `{command}`."),
+        None => format!("Would remove worktree {path}."),
+    }
+}
+
+/// Delete a local branch with the configured command, or with Git's checked deletion.
 ///
-/// When `force` is true, passes `--force` so removal succeeds despite
-/// untracked / uncommitted changes. Branch deletion is always a separate CAS.
+/// A command runs only after the branch is confirmed unchanged since analysis,
+/// and its result is verified: a command that exits 0 without deleting the
+/// branch must not be reported as a deletion. It does not get the compare-and-swap
+/// of Git's own path, so it receives the analyzed commit as `GIT_WIPE_TIP`.
+fn delete_branch(git: &Git, branch: &str, tip: &str, command: Option<&str>) -> Result<()> {
+    let Some(command) = command else {
+        return git.branch_delete(branch, tip);
+    };
+    git.check_branch_tip(branch, tip)?;
+    user_command::run(
+        command,
+        Some(&git.main_worktree()?),
+        user_command::Target {
+            branch: Some(branch),
+            tip: Some(tip),
+            ..Default::default()
+        },
+        git.is_verbose(),
+    )?;
+    anyhow::ensure!(
+        !git.branch_exists(branch)?,
+        Message::new("the configured wipe.deleteBranch command succeeded but branch ")
+            .value(branch)
+            .text(" still exists")
+    );
+    Ok(())
+}
+
+/// Remove a single worktree with the configured command, or with `git worktree remove`.
+///
+/// When `force` is true the removal must succeed despite untracked or uncommitted
+/// changes: Git gets `--force` and a command gets `GIT_WIPE_FORCE=1`. The command
+/// must leave the branch alone; its deletion is always a separate checked step.
 fn remove_worktree(
     git: &Git,
     wt: &Worktree,
-    use_worktrunk: bool,
+    command: Option<&str>,
     force: bool,
     ignore_locks: bool,
     orphan: bool,
@@ -1653,17 +1718,29 @@ fn remove_worktree(
     if let Some((branch, expected)) = expected_tip {
         git.check_branch_tip(branch, expected)?;
     }
-    if use_worktrunk {
-        // `wt remove` takes a branch or a path in the same slot; fall back to
-        // the path for detached-HEAD worktrees and orphans.
-        let target = match wt.branch.as_deref() {
-            Some(branch) => branch,
-            None => crate::git::path_arg(&wt.path)?,
-        };
-        git.worktrunk_remove(target, force)
-    } else {
-        git.worktree_remove(&wt.path, force)
-    }
+    let Some(command) = command else {
+        return git.worktree_remove(&wt.path, force);
+    };
+    // The command must not start inside the directory it deletes.
+    user_command::run(
+        command,
+        Some(&git.main_worktree()?),
+        user_command::Target {
+            worktree: Some(&wt.path),
+            branch: wt.branch.as_deref(),
+            tip: expected_tip.map(|(_, tip)| tip),
+            force,
+        },
+        git.is_verbose(),
+    )?;
+    // A command that exits 0 without removing the worktree must not count as a removal.
+    anyhow::ensure!(
+        !wt.path.exists() && !git.worktree_list()?.iter().any(|w| w.path == wt.path),
+        Message::new("the configured wipe.deleteWorktree command succeeded but worktree ")
+            .value(wt.path.display())
+            .text(" still exists or is still registered with Git")
+    );
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1677,18 +1754,6 @@ mod tests {
     use std::process::Command;
     use tempfile::TempDir;
 
-    /// Whether the real `wt` binary is available.
-    ///
-    /// Tests exercising the worktrunk code path cannot be faked, so they opt
-    /// out when it is not installed (notably in CI).
-    fn worktrunk_installed() -> bool {
-        let available = crate::git::worktrunk_available();
-        if !available {
-            eprintln!("skipping: worktrunk (`wt`) not available on PATH");
-        }
-        available
-    }
-
     fn default_config() -> Config {
         Config {
             protected: vec!["main".to_string()],
@@ -1698,6 +1763,8 @@ mod tests {
             ignore_locks: None,
             check_busy: None,
             worktrunk: None,
+            delete_worktree: None,
+            delete_branch: None,
             effort: None,
             min_age: None,
             min_size: None,
@@ -1721,7 +1788,8 @@ mod tests {
             remotes: Vec::new(),
             no_worktrees: false,
             delete_gone: false,
-            use_worktrunk: false,
+            delete_worktree: None,
+            delete_branch: None,
             effort: Effort::Standard,
             min_age: MinAge::default(),
             min_size: Size::default(),
@@ -1746,7 +1814,7 @@ mod tests {
             .find(|wt| wt.branch.as_deref() == Some("feature/locked-wt"))
             .expect("fixture branch should have a registered worktree");
         std::fs::write(path.join("authored.txt"), "keep me")?;
-        assert!(remove_worktree(&git, &wt, false, false, true, false, None).is_err());
+        assert!(remove_worktree(&git, &wt, None, false, true, false, None).is_err());
         assert_eq!(
             std::fs::read_to_string(path.join("authored.txt"))?,
             "keep me"
@@ -1825,6 +1893,8 @@ mod tests {
             ignore_locks: None,
             check_busy: None,
             worktrunk: None,
+            delete_worktree: None,
+            delete_branch: None,
             effort: None,
             min_age: None,
             min_size: None,
@@ -1846,7 +1916,8 @@ mod tests {
             remotes: Vec::new(),
             no_worktrees: true,
             delete_gone: false,
-            use_worktrunk: false,
+            delete_worktree: None,
+            delete_branch: None,
             effort: Effort::Standard,
             min_age: MinAge::default(),
             min_size: Size::default(),
@@ -2181,6 +2252,8 @@ mod tests {
             ignore: Vec::new(),
             remotes: Some(vec!["origin".to_string(), "upstream".to_string()]),
             worktrunk: None,
+            delete_worktree: None,
+            delete_branch: None,
             effort: None,
             min_age: None,
             min_size: None,
@@ -2199,6 +2272,8 @@ mod tests {
             ignore_locks: None,
             check_busy: None,
             worktrunk: None,
+            delete_worktree: None,
+            delete_branch: None,
             effort: None,
             min_age: None,
             min_size: None,
@@ -3465,7 +3540,8 @@ mod tests {
         let config = default_config();
         let ui = Ui::new();
         let mut opts = opts_yes_skip_network();
-        opts.use_worktrunk = true;
+        // A command that fails if it runs proves the dry run never executes it.
+        opts.delete_worktree = Some("exit 1".to_string());
         opts.dry_run = true;
 
         run(&git, &config, &ui, &opts)?;
@@ -3498,7 +3574,8 @@ mod tests {
         let config = default_config();
         let ui = Ui::new();
         let mut opts = opts_yes_skip_network();
-        opts.use_worktrunk = true;
+        // A command that fails if it runs proves the dry run never executes it.
+        opts.delete_worktree = Some("exit 1".to_string());
         opts.dry_run = true;
 
         run(&git, &config, &ui, &opts)?;
@@ -3513,153 +3590,83 @@ mod tests {
         Ok(())
     }
 
-    // Gated to Unix: `wt`'s worktree removal on Windows CI uses a
-    // cross-filesystem fallback that leaves the worktree directory (and thus
-    // the in-use branch) in place, so the scenario this test relies on can't
-    // be reproduced there. The branch-deletion logic itself is
-    // platform-independent.
+    // The configured commands run through `sh`, so these tests are Unix-only.
     #[cfg(unix)]
     #[test]
-    fn run_worktrunk_uses_shared_deletion_for_nondefault_merge_targets() -> Result<()> {
-        // Worktrunk's default merge target must not override git-wipe's analysis.
-        if !worktrunk_installed() {
-            return Ok(());
-        }
-
-        let (dir, _git) = crate::test_helpers::init_repo()?;
-        let path = dir.path();
-
-        std::fs::write(path.join("seed.txt"), "seed")?;
-        commit_all(path, "seed")?;
-
-        // Second protected target the feature will be merged into.
-        Command::new("git")
-            .args(["branch", "develop"])
-            .current_dir(path)
-            .output()?;
-
-        // Feature branch with one commit, merged into develop (not main).
-        Command::new("git")
-            .args(["checkout", "-b", "feature/wt-leftover"])
-            .current_dir(path)
-            .output()?;
-        std::fs::write(path.join("work.txt"), "work")?;
-        commit_all(path, "feature work")?;
-        Command::new("git")
-            .args(["checkout", "develop"])
-            .current_dir(path)
-            .output()?;
-        Command::new("git")
-            .args(["merge", "feature/wt-leftover"])
-            .current_dir(path)
-            .output()?;
-        Command::new("git")
-            .args(["checkout", "main"])
-            .current_dir(path)
-            .output()?;
-
-        // Worktree for the merged feature branch.
-        let wt_path = path.join("wt-leftover");
-        Command::new("git")
-            .args([
-                "worktree",
-                "add",
-                wt_path.to_str().unwrap(),
-                "feature/wt-leftover",
-            ])
-            .current_dir(path)
-            .output()?;
-
-        let git = Git::with_workdir(false, path);
-        let config = Config {
-            protected: vec!["main".to_string(), "develop".to_string()],
-            ignore: Vec::new(),
-            remotes: None,
-            no_remote: None,
-            ignore_locks: None,
-            check_busy: None,
-            worktrunk: None,
-            effort: None,
-            min_age: None,
-            min_size: None,
-            jobs: None,
-            forge: None,
-            forge_repos: None,
-        };
-        let ui = Ui::new();
+    fn a_worktree_command_removes_the_worktree_and_git_wipe_still_deletes_the_branch() -> Result<()>
+    {
+        let (_dir, git, wt_path) = crate::test_helpers::init_repo_with_worktree()?;
         let mut opts = opts_yes_skip_network();
-        opts.use_worktrunk = true;
+        opts.delete_worktree = Some("git worktree remove \"$GIT_WIPE_WORKTREE\"".to_string());
 
-        run(&git, &config, &ui, &opts)?;
+        let report = run(&git, &default_config(), &Ui::new(), &opts)?;
 
-        // The worktree registration is gone: `wt` removed the worktree.
-        // (The directory itself may linger
-        // briefly depending on `wt`'s platform-specific cleanup — e.g. its
-        // trash/background rm — so assert on git's view rather than the path.)
-        let still_registered = git
-            .worktree_list()?
-            .iter()
-            .any(|wt| wt.branch.as_deref() == Some("feature/wt-leftover"));
-        assert!(
-            !still_registered,
-            "worktree should no longer be registered after worktrunk removal"
-        );
-        // The branch `wt remove` left behind must be deleted by git-wipe.
-        assert!(
-            !git.branch_exists("feature/wt-leftover")?,
-            "branch left behind by `wt remove` should be deleted by git-wipe"
-        );
+        assert_eq!(report.summary.errors, 0, "{:?}", report.errors);
+        assert!(!Path::new(&wt_path).exists());
+        assert!(!git.branch_exists("feature/wt")?);
         Ok(())
     }
 
-    #[test]
     #[cfg(unix)]
-    fn run_dry_run_with_worktrunk_touches_nothing() -> Result<()> {
-        // Regression test: under worktrunk, branches recorded as
-        // `wt_handled_branches` used to bypass the dry-run guard entirely and
-        // were really passed to `git worktree prune` + `git branch -D`.
-        //
-        // Requires the real `wt` binary; skipped otherwise.
-        if !worktrunk_installed() {
-            return Ok(());
-        }
-
-        let (dir, _git) = crate::test_helpers::init_repo()?;
-        let path = dir.path();
-
-        Command::new("git")
-            .args(["checkout", "-b", "feature/dry"])
-            .current_dir(path)
-            .output()?;
-        std::fs::write(path.join("dry.txt"), "dry")?;
-        commit_all(path, "feature dry")?;
-        Command::new("git")
-            .args(["checkout", "main"])
-            .current_dir(path)
-            .output()?;
-        Command::new("git")
-            .args(["merge", "feature/dry"])
-            .current_dir(path)
-            .output()?;
-
-        let wt_path = path.join("wt-dry");
-        Command::new("git")
-            .args(["worktree", "add", wt_path.to_str().unwrap(), "feature/dry"])
-            .current_dir(path)
-            .output()?;
-
-        let git = Git::with_workdir(false, path);
+    #[test]
+    fn a_worktree_command_that_removes_nothing_is_reported_as_a_failure() -> Result<()> {
+        let (_dir, git, wt_path) = crate::test_helpers::init_repo_with_worktree()?;
         let mut opts = opts_yes_skip_network();
-        opts.use_worktrunk = true;
+        opts.delete_worktree = Some("true".to_string());
+
+        let report = run(&git, &default_config(), &Ui::new(), &opts)?;
+
+        assert!(report.summary.errors >= 1);
+        assert_eq!(report.summary.worktrees_removed, 0);
+        assert!(Path::new(&wt_path).exists());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_branch_command_receives_the_branch_and_the_analyzed_tip() -> Result<()> {
+        let (_dir, git) = crate::test_helpers::init_repo_with_branches()?;
+        let mut opts = opts_yes_skip_network();
+        opts.delete_branch =
+            Some("git update-ref -d \"refs/heads/$GIT_WIPE_BRANCH\" \"$GIT_WIPE_TIP\"".to_string());
+
+        let report = run(&git, &default_config(), &Ui::new(), &opts)?;
+
+        assert_eq!(report.summary.errors, 0, "{:?}", report.errors);
+        assert!(!git.branch_exists("feature/done")?);
+        assert_eq!(report.local.branches[0].status, ItemStatus::Deleted);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_branch_command_that_deletes_nothing_is_reported_as_a_failure() -> Result<()> {
+        let (_dir, git) = crate::test_helpers::init_repo_with_branches()?;
+        let mut opts = opts_yes_skip_network();
+        opts.delete_branch = Some("true".to_string());
+
+        let report = run(&git, &default_config(), &Ui::new(), &opts)?;
+
+        assert_eq!(report.summary.errors, 1);
+        assert!(git.branch_exists("feature/done")?);
+        assert_eq!(report.local.branches[0].status, ItemStatus::Failed);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dry_run_never_runs_the_configured_commands() -> Result<()> {
+        let (_dir, git, wt_path) = crate::test_helpers::init_repo_with_worktree()?;
+        let mut opts = opts_yes_skip_network();
         opts.dry_run = true;
+        opts.delete_worktree = Some("exit 1".to_string());
+        opts.delete_branch = Some("exit 1".to_string());
 
-        run(&git, &default_config(), &Ui::new(), &opts)?;
+        let report = run(&git, &default_config(), &Ui::new(), &opts)?;
 
-        assert!(wt_path.exists(), "dry run must not remove the worktree");
-        assert!(
-            git.branch_exists("feature/dry")?,
-            "dry run must not delete the branch"
-        );
+        assert_eq!(report.summary.errors, 0);
+        assert!(Path::new(&wt_path).exists());
+        assert!(git.branch_exists("feature/wt")?);
         Ok(())
     }
 

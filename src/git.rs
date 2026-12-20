@@ -150,7 +150,7 @@ pub enum GitErrorKind {
 
 /// Structured error for failing external commands invoked by this module.
 ///
-/// Wrapped in `anyhow::Error` by [`run_git`] / [`run_cmd`] so callers can
+/// Wrapped in `anyhow::Error` by [`run_git`] so callers can
 /// downcast and react differently to network vs. auth vs. other failures.
 #[derive(Debug, Clone)]
 pub struct GitCommandError {
@@ -284,31 +284,6 @@ fn run_git(args: &[&str], verbose: bool, workdir: Option<&Path>) -> Result<Strin
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-/// Run an external command (not git) and return its stdout as a trimmed string.
-///
-/// If `verbose` is true the command is printed to stderr before execution.
-fn run_cmd(bin: &str, args: &[&str], verbose: bool, workdir: Option<&Path>) -> Result<String> {
-    if verbose {
-        eprintln!("  $ {} {}", bin, args.join(" "));
-    }
-
-    let mut cmd = Command::new(bin);
-    cmd.args(args);
-    if let Some(dir) = workdir {
-        cmd.current_dir(dir);
-    }
-
-    let output = cmd
-        .output()
-        .with_context(|| format!("failed to execute: {} {}", bin, args.join(" ")))?;
-
-    if !output.status.success() {
-        return Err(anyhow::Error::new(command_error(bin, args, &output)));
-    }
-
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
-}
-
 /// Whether a `git config` failure just means "the key is not set".
 ///
 /// `git config --get`, `--get-all` and `--get-regexp` all exit 1 when they
@@ -352,18 +327,6 @@ fn is_unset_noop(err: &anyhow::Error) -> bool {
 pub fn path_arg(path: &Path) -> Result<&str> {
     path.to_str()
         .ok_or_else(|| UnsupportedWorktreePath { path: path.into() }.into())
-}
-
-/// Check if the worktrunk CLI (`wt`) is available on `$PATH`.
-pub fn worktrunk_available() -> bool {
-    Command::new("wt")
-        .arg("--version")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        // `is_ok` alone only proves the process was spawned; a `wt` that exists
-        // but fails to run would still be reported as available.
-        .is_ok_and(|status| status.success())
 }
 
 /// Configuration sources to read; effective reads preserve Git precedence.
@@ -455,10 +418,6 @@ impl Git {
         let path = native_path(bytes)?;
         path_arg(&path)?;
         Ok(path)
-    }
-
-    fn run_wt(&self, args: &[&str]) -> Result<String> {
-        run_cmd("wt", args, self.verbose, self.workdir.as_deref())
     }
 
     /// Spawn a git command to completion and return its raw [`Output`].
@@ -1371,7 +1330,6 @@ impl Git {
     }
 
     /// Return true if a local branch ref exists.
-    #[cfg(test)]
     pub fn branch_exists(&self, branch: &str) -> Result<bool> {
         self.run_exit_code(&[
             "show-ref",
@@ -1402,6 +1360,18 @@ impl Git {
             path_arg(&wt.path)?;
         }
         Ok(worktrees)
+    }
+
+    /// Directory of the main worktree, or of the repository itself when it is bare.
+    ///
+    /// Configured commands start here: it always exists and is never a worktree
+    /// that is about to be deleted.
+    pub fn main_worktree(&self) -> Result<PathBuf> {
+        self.worktree_list()?
+            .into_iter()
+            .next()
+            .map(|wt| wt.path)
+            .context("Git listed no worktrees")
     }
 
     /// Absolute path of a worktree's administrative directory.
@@ -1617,47 +1587,6 @@ impl Git {
         Ok(true)
     }
 
-    // ── Worktrunk integration ────────────────────────────────────────
-
-    /// Check if a worktrunk config section exists in git config.
-    ///
-    /// Worktrunk stores its state under the `[worktrunk]` git config section.
-    /// Its presence indicates the repository is managed by worktrunk.
-    pub fn worktrunk_config_exists(&self) -> Result<bool> {
-        self.config_section_exists("worktrunk")
-    }
-
-    /// Remove a worktree via the worktrunk CLI, triggering pre/post-remove hooks.
-    ///
-    /// `target` is either a branch name or a worktree path — `wt remove`
-    /// accepts both in the same positional slot, so path-based removal (for
-    /// detached-HEAD worktrees and orphans, where no branch name is
-    /// available) needs no separate entry point.
-    ///
-    /// Uses `--foreground` to wait for hooks to complete and `--yes` to skip
-    /// wt's approval prompts (git-wipe already confirmed with the user).
-    /// Capability detection supports versions advertising branch retention;
-    /// older versions fail closed rather than deleting an unauthorized tip.
-    pub fn worktrunk_remove(&self, target: &str, force: bool) -> Result<()> {
-        let help = self.run_wt(&["remove", "--help"])?;
-        anyhow::ensure!(
-            help.contains("--no-delete-branch"),
-            "installed Worktrunk cannot retain branches; upgrade wt to a version supporting remove --no-delete-branch or use --no-worktrunk"
-        );
-        let mut args: Vec<&str> = vec![
-            "remove",
-            target,
-            "--foreground",
-            "--yes",
-            "--no-delete-branch",
-        ];
-        if force {
-            args.push("--force");
-        }
-        self.run_wt(&args)?;
-        Ok(())
-    }
-
     // ── Config operations ────────────────────────────────────────────
 
     /// Values setup cannot replace locally, paired with the source the user must edit.
@@ -1833,6 +1762,7 @@ impl Git {
     }
 
     /// Check whether a config section exists.
+    #[cfg(test)]
     pub fn config_section_exists(&self, section: &str) -> Result<bool> {
         self.config_section_exists_scoped(section, ConfigReadScope::Effective)
     }
@@ -3662,12 +3592,12 @@ locked work in progress, do not remove
 
         // Write config from the linked worktree
         let git_wt = Git::with_workdir(false, &wt_path);
-        git_wt.config_set("wipe.worktrunk", "true")?;
+        git_wt.config_set("wipe.jobs", "4")?;
 
         // Read from the main worktree — must see the value
         let git_main = Git::with_workdir(false, &main_path);
-        let val = git_main.config_get("wipe.worktrunk")?;
-        assert_eq!(val.as_deref(), Some("true"));
+        let val = git_main.config_get("wipe.jobs")?;
+        assert_eq!(val.as_deref(), Some("4"));
 
         Ok(())
     }
