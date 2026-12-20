@@ -26,7 +26,7 @@
 ## Installation
 
 ```bash
-cargo install git-wipe
+cargo install --locked git-wipe
 ```
 
 ```bash
