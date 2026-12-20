@@ -938,11 +938,10 @@ Some features do not apply to jj:
 This project uses [mise](https://mise.jdx.dev/) for task management. You need
 [rustup](https://rustup.rs/) and mise installed beforehand: mise deliberately
 does not manage Rust, which comes from rustup (see `rust-toolchain.toml`).
-Start by installing the tools and the git hooks:
+Start by installing the tools; this also installs the git hooks:
 
 ```sh
-mise install            # Install the pinned tools (git-cliff, prek, nextest, …)
-prek install            # Install the pre-commit and commit-msg git hooks
+mise install            # Install the pinned tools and, through a postinstall hook, the git hooks
 ```
 
 The hooks check formatting and the commit convention locally. Run Clippy
