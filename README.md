@@ -94,7 +94,8 @@ mise run setup
 ```
 
 Prebuilt release archives (`git-wipe_<version>_<platform>.tar.gz`) ship them under
-`share/man/man1/` and `share/*-completion*`, laid out as a prefix. Install by hand
+`share/man/man1/` and, for bash, zsh and fish, `share/bash-completion/completions/`,
+`share/zsh/site-functions/` and `share/fish/vendor_completions.d/`, laid out as a prefix. Install by hand
 with:
 
 ```sh
@@ -112,8 +113,10 @@ man git-wipe-config-set
 Without a man page installed, `git wipe -h` still prints the short help, and
 `git-wipe --help` (with a dash, bypassing git's dispatch) prints the long one.
 
-Completions are generated for bash, zsh, fish, elvish and PowerShell; drop the
-relevant file into your shell's completion directory.
+The build generates completions for bash, zsh, fish, elvish and PowerShell
+(`mise run man` collects them in `dist/completions/`); the release archives and
+the Homebrew and AUR packages include bash, zsh and fish. Drop the relevant file
+into your shell's completion directory.
 
 ## Usage
 
