@@ -721,11 +721,15 @@ impl Git {
 
     /// Return all local branch names.
     pub fn local_branches(&self) -> Result<Vec<String>> {
-        // Display colors and symbolic aliases must never become candidate branch names.
+        // `git branch` lists a localized pseudo-entry such as "(HEAD detached at x)" or
+        // "(no branch)" whenever HEAD is detached (always, in a colocated jj repository),
+        // and that name would reach merge probes and `git branch -D`. `for-each-ref` only
+        // reports real refs and is locale-proof. The symref filter keeps symbolic aliases
+        // out of the candidate names.
         let out = self.run(&[
-            "branch",
-            "--no-color",
+            "for-each-ref",
             "--format=%(if)%(symref)%(then)%(else)%(refname:short)%(end)",
+            "refs/heads",
         ])?;
         Ok(out
             .lines()
@@ -2788,6 +2792,28 @@ locked work in progress, do not remove
 
         assert!(git.config_section_exists("wipe")?);
         assert!(!git.config_section_exists("nonexistent")?);
+
+        Ok(())
+    }
+
+    #[test]
+    fn local_branches_omits_the_detached_head_pseudo_entry() -> Result<()> {
+        let (dir, git) = crate::test_helpers::init_repo()?;
+        let path = dir.path();
+
+        // An empty branch at the HEAD commit must stay listed: it is deletable.
+        Command::new("git")
+            .args(["branch", "unused"])
+            .current_dir(path)
+            .output()?;
+        Command::new("git")
+            .args(["checkout", "--detach"])
+            .current_dir(path)
+            .output()?;
+
+        let mut branches = git.local_branches()?;
+        branches.sort();
+        assert_eq!(branches, vec!["main", "unused"]);
 
         Ok(())
     }
