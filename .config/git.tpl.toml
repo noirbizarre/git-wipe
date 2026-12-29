@@ -12,6 +12,7 @@ archive = true
 aur = true
 aur_package_name = "git-wipe-bin"
 author = "Axel H. <noirbizarre@gmail.com>"
+bin_feature = ""
 bin_name = "git-wipe"
 categories = [
     "command-line-utilities",
