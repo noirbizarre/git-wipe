@@ -2999,6 +2999,78 @@ locked work in progress, do not remove
         Ok(())
     }
 
+    /// IDs one character off either supported length, and one of the right
+    /// length that is not hexadecimal.
+    fn malformed_object_ids() -> Vec<String> {
+        let mut ids: Vec<String> = [39, 41, 63, 65].map(|len| "a".repeat(len)).into();
+        ids.extend([40, 64].map(|len| "g".repeat(len)));
+        ids
+    }
+
+    #[test]
+    fn worktree_inventory_accepts_only_full_hexadecimal_object_ids() {
+        let parse = |oid: &str| {
+            let data = format!("worktree /repo\0HEAD {oid}\0detached\0\0");
+            parse_worktree_list(data.as_bytes())
+        };
+        for len in [40, 64] {
+            assert!(parse(&"a".repeat(len)).is_ok(), "{len}");
+        }
+        for oid in malformed_object_ids() {
+            assert!(parse(&oid).is_err(), "{oid}");
+        }
+    }
+
+    #[test]
+    fn conditional_deletion_rejects_malformed_analyzed_object_ids() -> Result<()> {
+        let (_dir, git) = crate::test_helpers::init_repo()?;
+        git.run(&["branch", "topic"])?;
+        for oid in malformed_object_ids() {
+            // Called directly: `branch_delete` would refuse these as a changed tip first.
+            let error = git.delete_branch_ref("topic", &oid).unwrap_err();
+            assert!(
+                error.to_string().contains("invalid analyzed object ID"),
+                "{oid}: {error}"
+            );
+        }
+        assert!(git.branch_exists("topic")?);
+        Ok(())
+    }
+
+    #[test]
+    fn registered_worktree_state_accepts_only_full_hexadecimal_object_ids() -> Result<()> {
+        let (dir, git) = crate::test_helpers::init_repo()?;
+        git.run(&["worktree", "add", "--detach", "linked"])?;
+        let state = dir.path().join(".git/worktrees/linked");
+
+        let merge = state.join("rebase-merge");
+        std::fs::create_dir(&merge)?;
+        std::fs::write(merge.join("head-name"), "detached HEAD\n")?;
+        let update = |before: &str, after: &str| -> Result<bool> {
+            std::fs::write(
+                merge.join("update-refs"),
+                format!("refs/heads/topic\n{before}\n{after}\n"),
+            )?;
+            git.branch_reserved_by_worktree("topic")
+        };
+        for len in [40, 64] {
+            let valid = "a".repeat(len);
+            assert!(update(&valid, &valid)?, "{len}");
+        }
+        let valid = "a".repeat(64);
+        for oid in malformed_object_ids() {
+            assert!(update(&oid, &valid).is_err(), "before {oid}");
+            assert!(update(&valid, &oid).is_err(), "after {oid}");
+        }
+
+        std::fs::remove_dir_all(&merge)?;
+        for oid in malformed_object_ids() {
+            std::fs::write(state.join("HEAD"), format!("{oid}\n"))?;
+            assert!(git.branch_reserved_by_worktree("topic").is_err(), "{oid}");
+        }
+        Ok(())
+    }
+
     #[test]
     fn conditional_deletion_refuses_registered_checkouts_even_when_the_directory_is_missing()
     -> Result<()> {
