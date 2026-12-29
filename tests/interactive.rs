@@ -1337,6 +1337,40 @@ fn declining_the_migration_keeps_the_deprecated_worktrunk_setting_working() {
 }
 
 #[test]
+fn only_multi_selects_show_the_keyboard_footer() {
+    let dir = init_repo();
+    configure(&dir);
+    git(&dir, &["config", "wipe.forge", "false"]);
+    git(
+        &dir,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/example/example.git",
+        ],
+    );
+    let mut session = Session::start(&dir, &["setup", "--no-color"]);
+    session.expect("Which branches should be protected from deletion?");
+    session.expect("Ctrl+A/Home");
+    session.send(b"\r");
+    session.expect("Additional patterns to protect");
+    session.send(b"\r");
+    session.expect("Branch patterns to ignore entirely");
+    session.send(b"\r");
+    session.expect("Which remotes should merged branches be deleted from?");
+    session.expect("Ctrl+A/Home");
+    session.send(b"\r");
+    session.expect("GitHub detected:");
+    session.send(b"\r");
+    session.finish(true);
+    // Only the input and confirmation footers use horizontal arrows, so their
+    // absence from the whole transcript covers every repaint of those prompts.
+    let transcript = session.text();
+    assert!(!transcript.contains("←→"), "{transcript:?}");
+}
+
+#[test]
 fn setup_confirmation_buttons_support_arrow_navigation() {
     let dir = init_repo();
     configure(&dir);
