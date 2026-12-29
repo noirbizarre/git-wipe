@@ -5,7 +5,7 @@
 //! swallow I/O errors; prompts propagate them, since they need an answer.
 
 use choisir::{
-    Confirm, Input, MultiSelect, SearchMode,
+    Confirm, ContextPosition, Input, MultiSelect, PromptLayout, SearchMode,
     theme::{MinimalTheme, ThemeDecorator},
 };
 use console::{Style, Term};
@@ -17,6 +17,15 @@ fn searchable_label<'a>(value: &'a str, label: &'a str) -> (&'a str, &'a str) {
     match label.strip_prefix(branch) {
         Some(path) if path.starts_with(" (") => (branch, path),
         _ => (label, ""),
+    }
+}
+
+/// Drop the keyboard footer from prompts whose keys are the usual ones. Only
+/// the multi-select keeps it: nothing else would reveal how to invert it.
+fn without_keybindings() -> PromptLayout {
+    PromptLayout {
+        keybindings_position: ContextPosition::Hidden,
+        ..Default::default()
     }
 }
 
@@ -381,6 +390,7 @@ impl Ui {
             Confirm::new()
                 .with_prompt(prompt)
                 .default(default)
+                .layout(without_keybindings())
                 .interact_on_opt(&self.term)?,
         )
     }
@@ -494,6 +504,7 @@ impl Ui {
                 // A ghost default would prevent clearing optional pattern lists.
                 .with_initial_text(initial)
                 .allow_empty(true)
+                .layout(without_keybindings())
                 .interact_on_opt(&self.term)?,
         )
     }
