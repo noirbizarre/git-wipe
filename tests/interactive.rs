@@ -1579,3 +1579,53 @@ fn interrupting_a_spinner_uses_normal_process_signal_handling() {
     assert!(!session.text().contains("Cancelled."));
     assert_eq!(git_branches(&dir), ["main"]);
 }
+
+/// Global preferences create a `[wipe]` section everywhere; they must not stand
+/// in for the repository's own protection and deletion choices.
+#[test]
+fn global_preferences_alone_do_not_skip_first_run_setup() {
+    let dir = init_repo();
+    let global = dir.path().join("global.config");
+    std::fs::write(&global, "[wipe]\ncheckbusy = false\n").unwrap();
+    for remote in ["origin", "upstream"] {
+        git(&dir, &["remote", "add", remote, "/unused/remote.git"]);
+    }
+    let path = dir.path().join(".git/config");
+    for preview in [true, false] {
+        let before = std::fs::read(&path).unwrap();
+        let args: &[&str] = if preview {
+            &["--dry-run", "--no-fetch", "--no-pull", "--no-color"]
+        } else {
+            &["--yes", "--no-fetch", "--no-pull", "--no-color"]
+        };
+        let mut session = Session::start_configured(
+            &dir,
+            args,
+            30,
+            140,
+            None,
+            &[("GIT_CONFIG_GLOBAL", global.as_path())],
+        );
+        session.expect("No configuration found");
+        session.expect("Which branches should be protected from deletion?");
+        session.send(b"\r");
+        session.expect("Additional patterns to protect");
+        session.send(b"\r");
+        session.expect("Branch patterns to ignore entirely");
+        session.send(b"\r");
+        session.expect("Which remotes should merged branches be deleted from?");
+        session.send(b"\r");
+        session.finish(true);
+        if preview {
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+        }
+    }
+    assert_eq!(
+        git(&dir, &["config", "--get-all", "wipe.protected"]),
+        "main\n"
+    );
+    assert_eq!(
+        git(&dir, &["config", "--get-all", "wipe.remote"]),
+        "origin\n"
+    );
+}

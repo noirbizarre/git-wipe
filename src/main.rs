@@ -576,11 +576,15 @@ fn load_config_report(git: &git::Git, scope: git::ConfigReadScope) -> Result<rep
 /// `git wipe status`: a read-only inventory, never a setup wizard.
 ///
 /// Uses [`config::Config::try_load`] rather than [`config::load_or_setup`]: an
-/// unconfigured repository falls back to [`config::Config::default`] (`main`
-/// and `master` protected), so the command answers a question instead of
-/// asking one.
+/// unconfigured repository falls back to the protection of
+/// [`config::Config::default`] (`main` and `master`), so the command answers a
+/// question instead of asking one.
 fn handle_status(git: &git::Git, ui: &ui::Ui, cli: &Cli, merged_only: bool) -> Result<()> {
-    let cfg = config::Config::try_load(git)?.unwrap_or_default();
+    let mut cfg = config::Config::try_load(git)?.unwrap_or_default();
+    // Inherited preferences must still be listed against a merge target.
+    if !cfg.has_protection(git)? {
+        cfg.protected = config::Config::default().protected;
+    }
     let filter = branches::Filter::load(git, &cfg)?;
 
     let opts = status::StatusOptions {
@@ -623,14 +627,14 @@ fn handle_clean(git: &git::Git, ui: &ui::Ui, cli: &Cli) -> Result<()> {
     // The setup wizard needs a human; in JSON mode, ask for one explicitly
     // rather than inventing a configuration.
     let cfg = if cli.json {
-        config::Config::try_load(git)?.ok_or_else(|| {
+        config::load_configured(git)?.ok_or_else(|| {
             anyhow::anyhow!(
                 "git-wipe is not configured in this repository. \
                  Run `git wipe setup` interactively to complete the setup wizard."
             )
         })?
     } else if cli.dry_run {
-        match config::Config::try_load(git)? {
+        match config::load_configured(git)? {
             Some(cfg) => cfg,
             None => config::Config::preview_setup(git, ui)?,
         }
