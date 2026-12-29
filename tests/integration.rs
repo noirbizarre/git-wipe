@@ -2352,6 +2352,8 @@ fn configuring_remotes_preserves_an_inherited_disable_until_explicitly_enabled()
         vec!["config", "set", "ReMoTe", "origin"],
     ] {
         let dir = init_repo();
+        // A cleanup needs a protected branch; the remote preference stays global.
+        configure(&dir);
         let global = dir.path().join("global-config");
         // Existing mixed-case config files must retain the same inheritance behavior.
         let contents = "[wipe]\nnoRemote = true\n";
@@ -2373,7 +2375,7 @@ fn configuring_remotes_preserves_an_inherited_disable_until_explicitly_enabled()
             serde_json::from_slice(&run(&["config", "list", "--json"])).unwrap();
         assert_eq!(report["configured"], true);
         assert_eq!(report["no_remote"], true);
-        assert_eq!(report["protected"], serde_json::json!([]));
+        assert_eq!(report["protected"], serde_json::json!(["main"]));
         let preview: serde_json::Value =
             serde_json::from_slice(&run(&["--json", "--dry-run", "--no-fetch", "--no-pull"]))
                 .unwrap();
@@ -2409,6 +2411,8 @@ fn remote_help_explains_that_deletions_happen_on_remote_repositories() {
 #[test]
 fn valueless_global_no_remote_disables_deletion_and_an_empty_local_value_overrides_it() {
     let dir = init_repo();
+    // A cleanup needs a protected branch; the remote preference stays global.
+    configure(&dir);
     let global = dir.path().join("global-config");
     std::fs::write(&global, "[wipe]\nnoremote\n").unwrap();
     let run = |args: &[&str]| {
@@ -4962,4 +4966,35 @@ fn status_help_documents_its_flags() {
                 .and(predicate::str::contains("--effort"))
                 .and(predicate::str::contains("--no-color")),
         );
+}
+
+/// A `[wipe]` section without any protected branch has no merge target, so it
+/// must not pass for a configured repository.
+#[test]
+fn preferences_without_protection_are_not_a_configuration() {
+    let dir = init_repo();
+    add_branches(&dir);
+    assert!(
+        std::process::Command::new("git")
+            .args(["config", "wipe.noremote", "true"])
+            .current_dir(dir.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    Command::new(assert_cmd::cargo::cargo_bin!("git-wipe"))
+        .current_dir(dir.path())
+        .arg("--json")
+        .assert()
+        .failure()
+        .stdout(predicate::str::contains("not configured"));
+
+    let output = Command::new(assert_cmd::cargo::cargo_bin!("git-wipe"))
+        .current_dir(dir.path())
+        .args(["status", "--merged", "--json"])
+        .assert()
+        .success();
+    let stdout = String::from_utf8_lossy(&output.get_output().stdout).into_owned();
+    assert!(stdout.contains("feature/done"), "{stdout}");
 }

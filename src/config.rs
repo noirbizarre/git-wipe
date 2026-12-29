@@ -265,11 +265,10 @@ pub struct Config {
 
 /// A conventional starting point: `main` and `master` protected.
 ///
-/// A wipe run never reaches this: [`Config::try_load`] either returns the
-/// stored configuration or `None`, and `None` runs the setup wizard, whose own
-/// fallback is `main` alone. The one runtime user is `git wipe status` in a
-/// repository that was never configured, which falls back to this rather than
-/// prompting; tests use it too.
+/// A wipe run never reaches this: [`load_configured`] returning `None` runs the
+/// setup wizard, whose own fallback is `main` alone. The one runtime user is
+/// `git wipe status` in an unconfigured repository, which falls back to this
+/// rather than prompting; tests use it too.
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -297,6 +296,11 @@ impl Default for Config {
 }
 
 impl Config {
+    /// Whether any branch is protected, by pattern or by `branch.<name>.wipe-protected`.
+    pub fn has_protection(&self, git: &Git) -> Result<bool> {
+        Ok(!self.protected.is_empty() || !git.branch_protected_list()?.is_empty())
+    }
+
     /// Load configuration from the `[wipe]` git config section.
     ///
     /// Returns `Ok(None)` if the section doesn't exist (first-run scenario),
@@ -572,7 +576,12 @@ impl Config {
         let existing = Self::try_load(git).context(
             "cannot run setup with invalid configuration; fix the reported key with `git wipe config set <key> <value>` or `git config --show-origin --get-all <key>` first",
         )?;
-        if existing.is_some() {
+        // Inherited preferences alone do not make this a reconfiguration.
+        let configured = match &existing {
+            Some(config) => config.has_protection(git)?,
+            None => false,
+        };
+        if configured {
             ui.heading("Reconfiguring git-wipe.");
             ui.muted("  Current values are pre-filled: press Enter at each step to keep them.");
         } else {
@@ -589,8 +598,9 @@ impl Config {
 
         // Build selection list: branches + ability to add patterns. On a
         // re-run the current patterns drive the defaults.
-        let (defaults, extra_default) =
-            protected_defaults(&branches, &well_known, existing.as_ref());
+        // With no stored pattern, offer the first-run choices rather than nothing.
+        let protection = existing.as_ref().filter(|c| !c.protected.is_empty());
+        let (defaults, extra_default) = protected_defaults(&branches, &well_known, protection);
 
         let mut protected: Vec<String> = if branches.is_empty() {
             // Nothing to select from: on a re-run the existing patterns come
@@ -643,13 +653,16 @@ impl Config {
         // ── Remotes ──────────────────────────────────────────────────
 
         let available_remotes = git.remotes()?;
+        // An unconfigured repository with no inherited remote choice must not
+        // read as "all remotes": accepting the defaults would delete from each.
+        let remote_policy = existing
+            .as_ref()
+            .filter(|c| configured || c.remotes.is_some() || c.no_remote.is_some());
         let (remotes, no_remote) = if available_remotes.is_empty() {
             ui.muted("No remotes configured. Remote deletion will remain disabled until enabled explicitly.");
-            existing
-                .as_ref()
-                .map_or((None, Some(true)), |c| (c.remotes.clone(), c.no_remote))
+            remote_policy.map_or((None, Some(true)), |c| (c.remotes.clone(), c.no_remote))
         } else {
-            let defaults = remote_defaults(&available_remotes, existing.as_ref());
+            let defaults = remote_defaults(&available_remotes, remote_policy);
             ui.muted("Selected remotes allow deleting branches on the remote repositories, not just local remote-tracking refs. Select none to disable remote deletion; fetching and local cleanup still run.");
             let selected = ui.multi_select(
                 "Which remotes should merged branches be deleted from?",
@@ -667,18 +680,18 @@ impl Config {
                 .eq(selected.iter());
             // Accepting the enabled default must not turn inheritance into a local false.
             let no_remote = if !selected.is_empty()
-                && existing.as_ref().is_some_and(|c| c.no_remote != Some(true))
+                && remote_policy.is_some_and(|c| c.no_remote != Some(true))
             {
-                existing.as_ref().and_then(|c| c.no_remote)
+                remote_policy.and_then(|c| c.no_remote)
             } else {
                 Some(selected.is_empty())
             };
-            if unchanged && let Some(current) = &existing {
+            if unchanged && let Some(current) = remote_policy {
                 // Unavailable remotes and disabled selections are not edits to the stored list.
                 (current.remotes.clone(), current.no_remote)
             } else {
                 (
-                    resolve_remotes(selected, &available_remotes, existing.as_ref()),
+                    resolve_remotes(selected, &available_remotes, remote_policy),
                     no_remote,
                 )
             }
@@ -1023,9 +1036,21 @@ fn forge_question(detections: &[forge::Detection]) -> String {
     format!("{names} detected: query the pull/merge requests status?")
 }
 
+/// Load the configuration only if it is enough to run a cleanup with.
+///
+/// A `[wipe]` section alone is not: global preferences such as `wipe.noRemote`
+/// create one in every repository, and without any protected branch there is no
+/// merge target, so a run would silently find nothing to delete.
+pub fn load_configured(git: &Git) -> Result<Option<Config>> {
+    let Some(config) = Config::try_load(git)? else {
+        return Ok(None);
+    };
+    Ok(config.has_protection(git)?.then_some(config))
+}
+
 /// Load config, running the interactive setup if needed.
 pub fn load_or_setup(git: &Git, ui: &Ui) -> Result<Config> {
-    match Config::try_load(git)? {
+    match load_configured(git)? {
         Some(config) => Ok(config),
         None => Config::interactive_setup(git, ui),
     }
