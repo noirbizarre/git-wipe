@@ -23,7 +23,7 @@ hooks = [
 
 [[repos]]
 repo = "https://github.com/commitizen-tools/commitizen"
-rev = "v4.19.3"
+rev = "v4.21.2"
 [[repos.hooks]]
 id = "commitizen"
 stages = ["commit-msg"]
@@ -36,7 +36,7 @@ hooks = [{ id = "actionlint-system" }]
 
 [[repos]]
 repo = "https://github.com/rvben/rumdl-pre-commit"
-rev = "v0.3.2"
+rev = "v0.4.5"
 hooks = [
   { id = "rumdl-fmt" },
   { id = "rumdl-check" },
@@ -44,7 +44,7 @@ hooks = [
 
 [[repos]]
 repo = "https://github.com/crate-ci/typos"
-rev = "v1.47.1"
+rev = "v1.53.0"
 hooks = [
   { id = "typos" },
   # Check the message before it enters release history; do not rewrite it.
@@ -54,7 +54,7 @@ hooks = [
 
 [[repos]]
 repo = "https://github.com/editorconfig-checker/editorconfig-checker"
-rev = "v4.0.2"
+rev = "v4.1.0"
 # rumdl and rustfmt understand prose and embedded Rust strings; generic indentation checks do not.
 hooks = [{ id = "editorconfig-checker", exclude_types = ["markdown", "rust"] }]
 

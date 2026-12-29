@@ -97,7 +97,7 @@ run = "actionlint .github/workflows/*.yaml"
 description = "Lint all project Markdown"
 # Install the native binary only for this task; keep its version aligned with
 # the rumdl pre-commit hook in prek.toml.
-tools = { rumdl = "0.3.2" }
+tools = { rumdl = "0.4.5" }
 # The shared rumdl config excludes the generated root CHANGELOG.md.
 run = "rumdl check ."
 
