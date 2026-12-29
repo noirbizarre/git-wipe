@@ -281,5 +281,5 @@ echo "docs/images/social-preview.png — upload under Settings > General > Socia
 description = "Record the README demo in a disposable local repository"
 depends = ["build"]
 # Recording dependencies are not needed by normal development or CI.
-tools = { vhs = "0.12.1", ttyd = "1.7.7" }
+tools = { vhs = "2.0.1" }
 run = "bash docs/demo.sh"
