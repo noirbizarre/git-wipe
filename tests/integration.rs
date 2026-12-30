@@ -3439,6 +3439,59 @@ fn pull_refuses_divergence_in_every_checkout_location() {
 }
 
 #[test]
+fn a_target_with_only_unpushed_commits_is_not_a_failed_pull() {
+    for location in ["current", "linked", "unchecked"] {
+        let (dir, work, _bare) = init_repo_with_remote();
+        let git = |args: &[&str]| {
+            let out = StdCommand::new("git")
+                .args(args)
+                .current_dir(&work)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&["commit", "--allow-empty", "-m", "unpushed"]);
+        let before = git_rev_parse(&work, "main");
+        if location != "current" {
+            git(&["checkout", "-b", "elsewhere"]);
+        }
+        if location == "linked" {
+            let linked = dir.path().join("linked");
+            git(&["worktree", "add", linked.to_str().unwrap(), "main"]);
+        }
+        let run = || {
+            let out = Command::cargo_bin("git-wipe")
+                .unwrap()
+                .current_dir(&work)
+                .args(["-y", "--json", "--no-fetch", "--remote-only"])
+                .output()
+                .unwrap();
+            serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+        };
+
+        let doc = run();
+        assert_eq!(
+            doc["pull"]["branches"][0]["status"], "updated",
+            "{location}: {doc}"
+        );
+        assert_eq!(doc["errors"], serde_json::json!([]), "{location}: {doc}");
+        assert_eq!(git_rev_parse(&work, "main"), before);
+
+        // Having every known upstream commit must not hide a remote that did not answer.
+        git(&["remote", "set-url", "origin", "/nonexistent/repository"]);
+        let doc = run();
+        assert_eq!(
+            doc["pull"]["branches"][0]["status"], "failed",
+            "{location}: {doc}"
+        );
+    }
+}
+
+#[test]
 fn a_blocked_pull_names_the_blocking_file_and_its_worktree() {
     for location in ["current", "linked"] {
         for tracked in [true, false] {

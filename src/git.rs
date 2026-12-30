@@ -724,14 +724,26 @@ impl Git {
         // Fully qualified destinations avoid ambiguous refs and retain non-forcing FF checks.
         let refspec = format!("refs/heads/{remote_branch}:refs/heads/{local_branch}");
         // Never pass --quiet here: it also silences the reason a ref was rejected.
-        self.run(&[
+        let Err(err) = self.run(&[
             "fetch",
             "--no-tags",
             "--recurse-submodules=no",
             remote,
             &refspec,
-        ])?;
-        Ok(())
+        ]) else {
+            return Ok(());
+        };
+        // Git also rejects the update when the branch only has unpushed commits, while
+        // `git pull` succeeds on it: there is nothing to retrieve. Only a rejection proves
+        // that the remote answered, so an unreachable remote is never reported as updated.
+        let rejected = err
+            .downcast_ref::<GitCommandError>()
+            .is_some_and(|gerr| gerr.rejected_ref().is_some());
+        // The rejection stays the reported error when the comparison itself fails.
+        if rejected && self.contains_upstream(local_branch).unwrap_or(false) {
+            return Ok(());
+        }
+        Err(err)
     }
 
     /// Whether `branch` and its upstream each have commits the other lacks.
@@ -740,12 +752,26 @@ impl Git {
     /// differ between `git pull` and `git fetch`. `false` when the upstream has
     /// no tracking ref to compare with.
     pub fn has_diverged_from_upstream(&self, branch: &str) -> Result<bool> {
+        let Some(upstream) = self.tracking_ref(branch)? else {
+            return Ok(false);
+        };
+        let local = format!("refs/heads/{branch}");
+        Ok(!self.is_ancestor(&local, &upstream)? && !self.is_ancestor(&upstream, &local)?)
+    }
+
+    /// Whether `branch` already has every commit of its upstream.
+    fn contains_upstream(&self, branch: &str) -> Result<bool> {
+        match self.tracking_ref(branch)? {
+            Some(upstream) => self.is_ancestor(&upstream, &format!("refs/heads/{branch}")),
+            None => Ok(false),
+        }
+    }
+
+    /// Full name of the ref tracking the upstream of `branch`, if configured.
+    fn tracking_ref(&self, branch: &str) -> Result<Option<String>> {
         let local = format!("refs/heads/{branch}");
         let upstream = self.run(&["for-each-ref", "--format=%(upstream)", &local])?;
-        if upstream.is_empty() {
-            return Ok(false);
-        }
-        Ok(!self.is_ancestor(&local, &upstream)? && !self.is_ancestor(&upstream, &local)?)
+        Ok((!upstream.is_empty()).then_some(upstream))
     }
 
     // ── Branch queries ───────────────────────────────────────────────
