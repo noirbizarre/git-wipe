@@ -1404,7 +1404,7 @@ fn removing_local_config_does_not_copy_or_claim_to_remove_inherited_values() {
 }
 
 #[test]
-fn config_list_no_config() {
+fn config_list_says_when_nothing_is_configured() {
     let dir = init_repo();
     Command::cargo_bin("git-wipe")
         .unwrap()
@@ -1499,7 +1499,7 @@ fn config_list_with_configured_remotes() {
 }
 
 #[test]
-fn config_set_value() {
+fn config_set_writes_the_value_to_git_config() {
     let dir = init_repo();
 
     Command::cargo_bin("git-wipe")
@@ -1508,7 +1508,7 @@ fn config_set_value() {
         .current_dir(dir.path())
         .assert()
         .success()
-        .stderr(predicate::str::contains("Set remote = upstream"));
+        .stderr(predicate::str::contains("Set wipe.remote = upstream"));
 
     // Verify with git config
     let output = StdCommand::new("git")
@@ -1538,7 +1538,7 @@ fn config_set_replaces_every_value_of_a_multi_valued_key() {
         .current_dir(dir.path())
         .assert()
         .success()
-        .stderr(predicate::str::contains("Set protected = release"));
+        .stderr(predicate::str::contains("Set wipe.protected = release"));
 
     let output = StdCommand::new("git")
         .args(["config", "--get-all", "wipe.protected"])
@@ -1682,7 +1682,7 @@ fn clean_deletes_merged_branch() {
 }
 
 #[test]
-fn clean_no_merged_branches() {
+fn cleanup_says_when_no_branch_is_merged() {
     let dir = init_repo();
     configure(&dir);
     // No extra branches — nothing to delete
@@ -1734,7 +1734,7 @@ fn clean_local_only_deletes_local() {
 // ── Per-branch protection ───────────────────────────────────────────
 
 #[test]
-fn config_protect_and_unprotect() {
+fn a_branch_can_be_protected_and_unprotected() {
     let dir = init_repo();
     let p = dir.path();
 
@@ -5137,4 +5137,122 @@ fn preferences_without_protection_are_not_a_configuration() {
         .success();
     let stdout = String::from_utf8_lossy(&output.get_output().stdout).into_owned();
     assert!(stdout.contains("feature/done"), "{stdout}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failing_before_hook_shows_its_output_in_the_terminal() {
+    let dir = common::init_repo();
+    common::configure(&dir);
+    common::add_branches(&dir);
+    Command::cargo_bin("git-wipe")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["config", "set", "beforeDeleteBranch"])
+        .arg("echo refused by policy >&2; exit 3")
+        .assert()
+        .success();
+    Command::cargo_bin("git-wipe")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["--yes", "--local-only", "--no-fetch", "--no-pull"])
+        .assert()
+        .stderr(predicate::str::contains("exited with status 3"))
+        .stderr(predicate::str::contains("refused by policy"));
+}
+
+#[test]
+fn a_worktrunk_setting_without_a_value_means_true_like_other_booleans() {
+    let dir = init_repo();
+    configure(&dir);
+    let config = dir.path().join(".git/config");
+    let mut content = std::fs::read_to_string(&config).unwrap();
+    content.push_str("[wipe]\n\tworktrunk\n");
+    std::fs::write(&config, content).unwrap();
+    Command::cargo_bin("git-wipe")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["--dry-run", "--yes", "--local-only", "--no-fetch"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("wipe.worktrunk is deprecated"));
+}
+
+#[test]
+fn the_json_report_carries_configuration_deprecation_warnings() {
+    let dir = init_repo();
+    configure(&dir);
+    let output = StdCommand::new(assert_cmd::cargo::cargo_bin!("git-wipe"))
+        .current_dir(dir.path())
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", "wipe.worktrunk")
+        .env("GIT_CONFIG_VALUE_0", "false")
+        .args(["--json", "--dry-run", "--local-only", "--no-fetch"])
+        .output()
+        .unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        report["warnings"][0]
+            .as_str()
+            .is_some_and(|w| w.contains("wipe.worktrunk is deprecated")),
+        "{report}"
+    );
+}
+
+#[test]
+fn an_invalid_stored_glob_names_the_setting_to_fix() {
+    for key in ["protected", "ignore"] {
+        let dir = init_repo();
+        configure(&dir);
+        let status = StdCommand::new("git")
+            .current_dir(dir.path())
+            .args(["config", "--add", &format!("wipe.{key}"), "wip/["])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        Command::cargo_bin("git-wipe")
+            .unwrap()
+            .current_dir(dir.path())
+            .args(["--dry-run", "--yes", "--local-only", "--no-fetch"])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(format!("invalid wipe.{key}")));
+    }
+}
+
+#[test]
+fn an_unknown_configured_remote_is_reported_when_nothing_is_fetched() {
+    let dir = init_repo();
+    configure(&dir);
+    Command::cargo_bin("git-wipe")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["config", "set", "remote", "no-such-remote"])
+        .assert()
+        .success();
+    Command::cargo_bin("git-wipe")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["--dry-run", "--yes", "--no-fetch"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("unknown remote: no-such-remote"));
+}
+
+#[test]
+fn a_repository_git_refuses_to_trust_is_not_reported_as_missing() {
+    let dir = init_repo();
+    configure(&dir);
+    let empty = TempDir::new().unwrap();
+    Command::cargo_bin("git-wipe")
+        .unwrap()
+        .current_dir(dir.path())
+        // Git's own test switch: act as if another user owned the repository.
+        .env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+        .env("GIT_CONFIG_GLOBAL", empty.path().join("none"))
+        .arg("status")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("safe.directory"))
+        .stderr(predicate::str::contains("Not a git repository").not());
 }

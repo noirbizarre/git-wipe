@@ -591,15 +591,32 @@ impl Git {
 
     // ── Repository info ──────────────────────────────────────────────
 
-    /// Check whether the current working directory is inside a git work tree.
+    /// Check whether the current working directory is inside a git repository.
     ///
-    /// Returns `Ok(true)` when inside a repository, `Ok(false)` otherwise.
-    /// This intentionally swallows stderr so callers can show a friendly
-    /// error message instead of raw git output.
-    pub fn is_inside_work_tree(&self) -> Result<bool> {
-        let output = self.spawn(&["rev-parse", "--is-inside-work-tree"])?;
-
-        Ok(output.status.success())
+    /// Only "not a git repository" answers `Ok(false)`. Any other refusal, such as a
+    /// repository owned by another user, is an error that carries Git's own advice.
+    pub fn is_inside_repository(&self) -> Result<bool> {
+        let args = ["rev-parse", "--git-dir"];
+        if self.verbose {
+            eprintln!("  $ git {}", args.join(" "));
+        }
+        let mut command = Command::new("git");
+        // The message is the only way to tell the failures apart, and Git translates it.
+        command.args(args).env("LC_ALL", "C").env_remove("LANGUAGE");
+        if let Some(dir) = &self.workdir {
+            command.current_dir(dir);
+        }
+        let output = command
+            .output()
+            .context("failed to execute: git rev-parse --git-dir")?;
+        if output.status.success() {
+            return Ok(true);
+        }
+        // A dangling `.git` file says "not a git repository: <path>" and must stay an error.
+        if String::from_utf8_lossy(&output.stderr).contains("not a git repository (or any") {
+            return Ok(false);
+        }
+        Err(command_error("git", &args, &output).into())
     }
 
     /// Return the current branch name.
@@ -654,7 +671,11 @@ impl Git {
         self.run(&args)?;
 
         Ok(self.run(&["remote", "prune", remote]).err().map(|e| {
-            format!("Could not prune stale tracking refs of ignored branches on {remote}: {e}")
+            format!(
+                "Could not prune stale tracking refs of ignored branches on {remote}: {}. \
+                 Run `git remote prune {remote}` to retry.",
+                crate::message::summary(&e)
+            )
         }))
     }
 
@@ -1256,13 +1277,7 @@ impl Git {
             // --no-deref alone can delete a symbolic ref with a matching resolved OID.
             // Once prepared, Git holds the ref lock, so this type check cannot race a Git writer.
             self.check_branch_tip(branch, expected)?;
-            if self.branch_reserved_by_worktree(branch)? {
-                return Err(UnsafeBranchDeletion {
-                    branch: branch.into(),
-                    reason: "it is checked out or reserved by an active operation in a registered worktree",
-                }
-                .into());
-            }
+            self.check_branch_not_checked_out(branch)?;
             // Git removes the reflog in the same operation as the conditional ref deletion.
             writeln!(input, "commit")?;
             input.flush()?;
@@ -1280,6 +1295,18 @@ impl Git {
             return Err(command_error("git", &args, &completed).into());
         }
         result
+    }
+
+    /// Refuse a branch that a worktree still uses, as `git branch -d` does.
+    pub fn check_branch_not_checked_out(&self, branch: &str) -> Result<()> {
+        if self.branch_reserved_by_worktree(branch)? {
+            return Err(UnsafeBranchDeletion {
+                branch: branch.into(),
+                reason: "it is checked out or reserved by an active operation in a registered worktree",
+            }
+            .into());
+        }
+        Ok(())
     }
 
     /// Mirror Git's branch.c::prepare_checked_out_branches operation reservations.
@@ -1413,9 +1440,14 @@ impl Git {
         ])
     }
 
-    /// Delete a branch on a remote (with --force-with-lease for safety).
-    pub fn remote_branch_delete(&self, remote: &str, branch: &str) -> Result<()> {
-        self.run(&["push", "--delete", "--force-with-lease", remote, branch])?;
+    /// Delete a branch on a remote, only while it still points at `expected`.
+    ///
+    /// The lease names the analyzed commit: a bare `--force-with-lease` compares with
+    /// the remote-tracking ref, which any fetch during the prompt moves forward.
+    pub fn remote_branch_delete(&self, remote: &str, branch: &str, expected: &str) -> Result<()> {
+        let reference = format!("refs/heads/{branch}");
+        let lease = format!("--force-with-lease={reference}:{expected}");
+        self.run(&["push", "--delete", &lease, remote, &reference])?;
         Ok(())
     }
 
@@ -1643,8 +1675,7 @@ impl Git {
     /// Check whether `branch` has at least one commit not present in **any**
     /// of the given `targets`.
     ///
-    /// Used to detect branches that would be rejected by `wt remove` (without
-    /// `--force-delete`) or by `git branch -d`. When `targets` is empty the
+    /// Used by `git wipe status` to mark a branch as `unmerged`. When `targets` is empty the
     /// branch is considered unmerged.
     pub fn branch_has_unmerged_commits(&self, branch: &str, targets: &[String]) -> Result<bool> {
         if targets.is_empty() {
@@ -1967,7 +1998,11 @@ pub struct Worktree {
     pub branch: Option<String>,
     /// Whether this entry is the bare repository itself.
     pub is_bare: bool,
-    /// Whether the worktree is locked; locked worktrees are never removed.
+    /// Whether this is the main worktree, which holds the repository: Git refuses to
+    /// remove it, and a configured command must never receive its path.
+    pub is_main: bool,
+    /// Whether the worktree is locked. It is then never removed, unless the lock names a
+    /// process that is confirmed dead.
     pub is_locked: bool,
     /// Reason recorded with the lock, when one was given.
     pub lock_reason: Option<String>,
@@ -2131,6 +2166,8 @@ fn parse_worktree_list(output: &[u8]) -> Result<Vec<Worktree>> {
                 path,
                 branch: None,
                 is_bare: false,
+                // Git always lists the main worktree first.
+                is_main: worktrees.is_empty(),
                 is_locked: false,
                 lock_reason: None,
             });
@@ -2387,15 +2424,18 @@ mod tests {
     }
 
     #[test]
-    fn is_inside_work_tree_distinguishes_repos_from_plain_directories() -> Result<()> {
+    fn is_inside_repository_distinguishes_repos_from_plain_directories() -> Result<()> {
         let (dir, git) = crate::test_helpers::init_repo()?;
-        assert!(git.is_inside_work_tree()?, "a git repo is a work tree");
+        assert!(
+            git.is_inside_repository()?,
+            "init_repo creates a repository"
+        );
 
         let plain = tempfile::tempdir()?;
         let outside = Git::with_workdir(false, plain.path());
         assert!(
-            !outside.is_inside_work_tree()?,
-            "a plain directory is not a work tree"
+            !outside.is_inside_repository()?,
+            "a plain directory is not a repository"
         );
 
         drop(dir);
@@ -2443,7 +2483,7 @@ mod tests {
     }
 
     #[test]
-    fn classify_network_signatures() {
+    fn network_error_messages_are_classified_as_network() {
         let cases = [
             "ssh: connect to host github.com port 22: No route to host\nfatal: Could not read from remote repository.",
             "ssh: Could not resolve hostname github.com: Temporary failure in name resolution",
@@ -2461,7 +2501,7 @@ mod tests {
     }
 
     #[test]
-    fn classify_auth_signatures() {
+    fn authentication_error_messages_are_classified_as_auth() {
         let cases = [
             "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.",
             "remote: HTTP Basic: Access denied\nfatal: Authentication failed for 'https://example.com/foo.git/'",
@@ -2476,7 +2516,7 @@ mod tests {
     }
 
     #[test]
-    fn classify_other() {
+    fn unrecognized_git_errors_are_classified_as_other() {
         let cases = [
             "",
             "fatal: ambiguous argument 'HEAD~10': unknown revision",
@@ -2580,7 +2620,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_branch_list_empty() {
+    fn an_empty_branch_listing_parses_to_no_branches() {
         let branches = parse_branch_list("");
         assert!(branches.is_empty());
     }
@@ -2780,6 +2820,8 @@ bare
         assert_eq!(worktrees[0].branch.as_deref(), Some("main"));
         assert!(!worktrees[0].is_bare);
         assert!(!worktrees[0].is_locked);
+        assert!(worktrees[0].is_main);
+        assert!(!worktrees[1].is_main);
 
         assert_eq!(
             worktrees[1].path,
@@ -2799,7 +2841,7 @@ bare
     }
 
     #[test]
-    fn parse_worktree_list_locked_no_reason() {
+    fn a_lock_without_a_reason_is_parsed() {
         let output = "\
 worktree /home/user/project
 HEAD 1111111111111111111111111111111111111111
@@ -2822,7 +2864,7 @@ locked
     }
 
     #[test]
-    fn parse_worktree_list_locked_with_reason() {
+    fn a_lock_reason_is_parsed() {
         let output = "\
 worktree /home/user/project
 HEAD 1111111111111111111111111111111111111111
@@ -2848,7 +2890,7 @@ locked work in progress, do not remove
 
     /// Integration test: verify basic git operations in a temporary repo.
     #[test]
-    fn git_in_temp_repo() -> Result<()> {
+    fn basic_git_operations_work_in_a_temporary_repository() -> Result<()> {
         let (dir, git) = crate::test_helpers::init_repo()?;
         let path = dir.path();
 
@@ -3252,7 +3294,7 @@ locked work in progress, do not remove
     }
 
     #[test]
-    fn remotes_empty() -> Result<()> {
+    fn a_new_repository_has_no_remotes() -> Result<()> {
         let (_dir, git) = crate::test_helpers::init_repo()?;
 
         let remotes = git.remotes()?;
@@ -3689,7 +3731,7 @@ locked work in progress, do not remove
     }
 
     #[test]
-    fn worktree_list_integration() -> Result<()> {
+    fn worktree_list_returns_the_main_and_linked_worktrees() -> Result<()> {
         let (dir, git) = crate::test_helpers::init_repo()?;
         let path = dir.path();
 
@@ -3733,7 +3775,7 @@ locked work in progress, do not remove
     }
 
     #[test]
-    fn branch_protected_list_empty() -> Result<()> {
+    fn no_branch_is_protected_without_a_flag() -> Result<()> {
         let (_dir, git) = crate::test_helpers::init_repo()?;
 
         let protected = git.branch_protected_list()?;
@@ -3903,7 +3945,7 @@ locked work in progress, do not remove
     // ── Pull / fast-forward tests ────────────────────────────────────
 
     #[test]
-    fn branch_upstream_with_tracking() -> Result<()> {
+    fn a_tracking_branch_has_an_upstream() -> Result<()> {
         let (_dir, work_path, _bare_path) = init_repo_with_local_remote()?;
         let git = Git::with_workdir(false, &work_path);
 
@@ -3917,7 +3959,7 @@ locked work in progress, do not remove
     }
 
     #[test]
-    fn branch_upstream_without_tracking() -> Result<()> {
+    fn a_branch_without_tracking_has_no_upstream() -> Result<()> {
         let (dir, _git) = crate::test_helpers::init_repo()?;
         let git = Git::with_workdir(false, dir.path());
 
@@ -4398,7 +4440,7 @@ locked work in progress, do not remove
     }
 
     #[test]
-    fn branch_ignored_flag_roundtrip() -> Result<()> {
+    fn a_branch_ignored_flag_can_be_set_and_read_back() -> Result<()> {
         let (_dir, git) = crate::test_helpers::init_repo_with_branches()?;
 
         assert!(git.branch_ignored_list()?.is_empty());

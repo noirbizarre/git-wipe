@@ -71,7 +71,7 @@ impl Forge for GitHub {
             let names = if self.is_dotcom() {
                 "GITHUB_TOKEN or GH_TOKEN"
             } else {
-                "GH_ENTERPRISE_TOKEN"
+                "GH_ENTERPRISE_TOKEN or GITHUB_ENTERPRISE_TOKEN"
             };
             return Err(ForgeError::auth(format!(
                 "GitHub's GraphQL API requires a token; set {names}"

@@ -187,8 +187,8 @@ BRANCH               PATH                 SIZE  AGE  STATUS
   blog-archive       ~/src/blog-archive   -     34w  merged,clean
   submit-to-registry ~/src/islamabad      -     30w  merged,dirty
   (detached)         ~/src/tree-sitter-x  -     29w  orphan,clean
-* migrate-vfs        ~/src/slicc          -     2h   unmerged
   fix/typo           -                    -     3h   merged,gone
+* migrate-vfs        ~/src/slicc          -     2h   unmerged
 ```
 
 Sizing walks each worktree's directory tree, so by default `SIZE` is always
@@ -200,8 +200,8 @@ BRANCH               PATH                 SIZE    AGE  STATUS
   blog-archive       ~/src/blog-archive   160.7M  34w  merged,clean
   submit-to-registry ~/src/islamabad      116.1M  30w  merged,dirty
   (detached)         ~/src/tree-sitter-x  6.0M    29w  orphan,clean
-* migrate-vfs        ~/src/slicc          2.8G    2h   unmerged
   fix/typo           -                    -       3h   merged,gone
+* migrate-vfs        ~/src/slicc          2.8G    2h   unmerged
 ```
 
 One line per worktree, plus one per local branch that has no worktree, sorted
@@ -302,8 +302,8 @@ or use `git wipe status --json` for a read-only inventory.
 | `remotes_skipped` | Whether `--local-only` or the configured no-remote preference skipped phase 4 |
 | `remotes` | Phase 4: cleanup candidates (and the `pr_merged`/`pr_closed` subsets) and deletion outcome per remote |
 | `warnings` | Non-fatal messages surfaced during the run |
-| `errors` | Failed operations, each with `action`, `target`, `kind` (`network`, `auth`, `other`) and `message`; failed pulls can add `details`, a list of lines naming the blocking files, how to recover and the worktree |
-| `summary` | `local_branches_deleted`, `remote_branches_deleted`, `worktrees_removed`, `errors`, `freed_kb` (bytes freed by removed worktrees, in kibibytes; zero unless `--min-size`/`--size` was given) |
+| `errors` | Failed operations, each with `action`, `target`, `kind` (`network`, `auth`, `other`) and `message`; `details`, when present, is a list of lines giving the underlying causes, such as the output of a failed hook, or for a failed pull the blocking files, how to recover and the worktree |
+| `summary` | `local_branches_deleted`, `remote_branches_deleted`, `worktrees_removed`, `errors`, `freed_kb` (bytes freed by removed worktrees, in kibibytes; zero unless `--size`, `--min-size` or `wipe.minSize` requested sizing) |
 
 Each local and remote branch entry carries a `reason`: `merged`, `gone`,
 `pr-merged` or `pr-closed` (see [Forge detection](#forge-detection)). The historical
@@ -317,14 +317,22 @@ Item statuses are `updated`, `deleted`, `removed`, `skipped`, `locked`, `busy`,
 `too_young`, `too_small`, `failed` or `dry_run`. After arguments are successfully
 parsed, a fatal error still yields a document (with `status: "error"`) and a
 non-zero exit code. Argument-parsing errors use the CLI's text diagnostics instead.
-Worktree entries
-also carry `size_kb` (kibibytes), present only when sizing was requested.
+
+The nested entries carry these fields:
+
+| Entries | Fields |
+| --- | --- |
+| `fetch.remotes` | `name`, `status` |
+| `pull.branches` | `branch`, `remote`, `upstream`, `status` |
+| `local.branches` | `branch`, `reason`, `selected`, `status`, and `worktree` (its path) when it has one |
+| `local.worktrees` | `path`, `branch` when known, `kind` (`branch`, or `orphan` when its branch no longer exists), `status`, and `size_kb` (kibibytes) when sizing was requested |
+| `remotes[].branches` | `branch`, `reason`, `status` |
 
 Each entry in `local.worktrees` also carries an optional `stale_lock` field
 (`pid`, `reason`, `action`: `unlocked` or `would_unlock`), present whenever
 that worktree's lock was found stale and cleared -- regardless of its
 eventual `status`, which reflects whatever happened next (`removed`,
-`skipped`, `dry_run`, `failed`).
+`dry_run` or `failed`). An unselected or skipped worktree keeps its lock.
 
 `git wipe status --json` shares the same versioned schema, but carries no
 action or outcome field — `status` never acts:
@@ -410,13 +418,16 @@ With `--json`, successful configuration edits emit one acknowledgement with
 `get --json` returns `status`, `action`, `target`, `scope` (`effective` or `global`), and
 `values` (an array containing the last value, or all values with `--all`). An absent
 key returns `status: "missing"`, an empty array, and exit status 1.
-Configuration listing retains its inventory schema. Interactive setup requires
+`config list --json` returns every setting in snake case, such as `min_age` for `wipe.minAge`. A setting that is not
+configured is `null`, except `protected` and `ignore`, which are empty lists. Two names are plural: `remotes` and
+`forge_repos`. The document adds `configured` (whether a `[wipe]` section exists), `branch_protected` and
+`branch_ignored` (the branches that carry their own flag). Interactive setup requires
 a terminal and cannot run with `--json`.
 
 Fatal status errors retain the status inventory schema with empty `entries`.
 Fatal cleanup errors preserve requested settings; settings that could not be
 resolved are `null`. Configuration errors contain `version`, `status: "error"`,
-`action`, `target`, and `errors` instead of a cleanup report.
+`action`, `scope`, `target`, and `errors` instead of a cleanup report.
 
 ## Configuration
 
@@ -495,7 +506,7 @@ variables, not as a template, so quoting stays under your control:
 | `GIT_WIPE_WORKTREE` | `deleteWorktree` | Path of the worktree to remove |
 | `GIT_WIPE_BRANCH` | The worktree has a branch, and always for `deleteBranch` | Branch name. Unset for a detached or orphan worktree |
 | `GIT_WIPE_TIP` | The branch is known | Commit the branch pointed at when git-wipe judged it safe to delete |
-| `GIT_WIPE_FORCE` | git-wipe decided the removal must be forced | `1`. Set for a worktree that holds changes you chose to force-remove, and for an orphan worktree |
+| `GIT_WIPE_FORCE` | git-wipe decided the removal must be forced | `1`. Set for a worktree that holds changes you chose to force-remove, for a worktree whose only changes are [ignored ones](#dependency-lock-files-and-session-markers), and for an orphan worktree |
 
 A command that fails (any exit status other than 0) is reported as a failed removal or deletion, and the worktree
 and branch are left as they are. A command that exits with status 0 is also reported as failed when the worktree
@@ -627,7 +638,8 @@ The setting is a boolean; it does not customize the built-in filename list.
 
 Remote selection authorizes deleting branches **on the remote repositories**, not just local remote-tracking refs.
 Selecting no remotes during setup stores `wipe.noRemote=true`, so remote deletion is never proposed.
-Setup without any available remotes also disables remote deletion, including for remotes added later.
+First-run setup without any available remotes also disables remote deletion, including for remotes added later.
+Re-running setup without remotes keeps the existing setting, and says so when it still allows remote deletion.
 
 ```sh
 # Disable remote deletion globally
@@ -656,9 +668,9 @@ Choosing remotes in setup explicitly enables remote deletion locally, overriding
 Removing entries from the remote list does not disable deletion; use `noRemote true`.
 Existing configurations without `noRemote` keep their previous deletion behavior.
 
-First-run setup is skipped only when a branch is protected, through `wipe.protected` at any scope or
-`branch.<name>.wipe-protected`. Other inherited settings, such as a global `noRemote`, do not skip it: the wizard
-starts and keeps them. Multi-value remote settings accumulate across Git config scopes;
+First-run setup is skipped only when a `[wipe]` section exists at any scope and a branch is protected, through
+`wipe.protected` or `branch.<name>.wipe-protected`. Other inherited settings, such as a global `noRemote`, do not
+skip it: the wizard starts and keeps them. Multi-value remote settings accumulate across Git config scopes;
 `--remote` replaces the whole deletion list for a single invocation.
 
 Individual branches can also be protected via the standard `[branch]`
@@ -873,14 +885,15 @@ Cleanup runs in four steps:
 2. **Update merge targets.** Fast-forward protected branches to their upstreams, including those in other worktrees.
    Each update fetches only its resolved upstream branch. Ignored upstreams (including upstreams of
    locally ignore-flagged branches) and branches without upstreams are skipped;
-   divergence produces a warning, never a reset. Skip this phase with `--no-pull`.
+   divergence is reported as an error, never resolved with a reset. Skip this phase with `--no-pull`.
    Use both `--no-fetch --no-pull` to skip both update phases.
 
 3. **Clean local branches and worktrees.** Find cleanup candidates and let you choose what to remove.
    Worktrees are removed before their branches. Skip local cleanup with `--remote-only`,
-   or worktree removal with `--no-worktrees`.
+   or worktree removal with `--no-worktrees`, which also keeps the branches checked out in those worktrees.
 
-4. **Clean remote branches.** Offer remote candidates for deletion using `--force-with-lease`.
+4. **Clean remote branches.** Offer remote candidates for deletion using `--force-with-lease`,
+   so that a branch updated since the analysis is kept.
    Skip with `--local-only` or your [remote deletion preference](#remote-deletion-preferences).
    Use `--remote <NAME>` to choose deletion destinations for one run.
 
@@ -918,6 +931,9 @@ does not justify deleting a branch on the remote.
   `--force` preselects them interactively; `--yes --force` removes them without prompting.
   `--yes` alone (including via `--json`) skips them and preserves their branches.
   [Ignored lock-file and session-marker changes](#dependency-lock-files-and-session-markers) do not count as dirty.
+  A worktree whose status cannot be read does.
+- **Main worktree:** never removed, whatever the options, because it holds the repository. The branch checked out in it
+  is kept too, even when git-wipe runs from a linked worktree.
 - **Busy or locked worktrees:** skipped along with their branches. `--force` bypasses Busy protection, not locks.
   A lock containing a PID (e.g. `pid=1234`) is cleared only if that process is confirmed dead;
   `--dry-run` reports the intended unlock without changing anything.
@@ -969,7 +985,7 @@ mise run lint:actions   # Lint the GitHub Actions workflows
 mise run format         # Format code
 mise run format:check   # Check formatting without rewriting files
 mise run check          # Run all non-modifying checks
-mise run cover          # Generate lcov coverage report
+mise run cover          # Run the tests with coverage
 mise run changelog      # Preview the changelog for unreleased commits
 mise run release        # Preview the next release version
 mise run ship:validate  # Validate the gh-ship release setup (needs gh + the gh-ship extension)
@@ -1000,8 +1016,8 @@ the lifecycle:
    the `release/next` branch, carrying the `Cargo.toml` bump and the changelog;
 2. review the changelog and merge that PR;
 3. `gh ship run` tags the merge commit as `X.Y.Z` and drafts the release, and the
-   Publish Release workflow attaches the cross-compiled binaries, publishes the
-   crate to crates.io, and only then makes the release public.
+   Publish Release workflow attaches the cross-compiled binaries and publishes the
+   crate to crates.io. gh-ship then makes the release public.
 
 Maintainers do not tag by hand. `gh ship validate` runs in CI, so a workflow
 that stops satisfying the contract fails on a pull request rather than

@@ -1,8 +1,9 @@
-# Pins the Rust channel and components for local development.
+# Pins the Rust channel and components, locally and in CI.
 #
-# This pins the local channel only. CI selects its toolchain through the
-# `dtolnay/rust-toolchain@stable` action ref and installs its components
-# per job, because the coverage job needs `llvm-tools-preview` on top.
+# CI installs the toolchain with `dtolnay/rust-toolchain`, and its components
+# per job because the coverage job needs `llvm-tools-preview` on top. That action
+# only sets the rustup default, which this file outranks: a job that needs
+# another version, such as the MSRV check, must set `RUSTUP_TOOLCHAIN`.
 #
 # The minimum supported version is declared separately as `rust-version` in
 # Cargo.toml; this file only chooses the channel to develop against.

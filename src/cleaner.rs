@@ -32,7 +32,17 @@ use crate::worktrees::{find_orphan_worktrees, is_too_young, worktree_size};
 /// Report a failed operation to both the user and the JSON report.
 fn fail(ui: &Ui, report: &mut Report, action: &str, target: &str, err: &anyhow::Error) {
     ui.report_failure(action, target, err);
+    show_causes(ui, err);
     report.push_error(action, target, err);
+}
+
+/// Print what the headline of a failure leaves out, such as the output of a hook.
+fn show_causes(ui: &Ui, err: &anyhow::Error) {
+    let causes: Vec<Message> = crate::message::causes(err)
+        .into_iter()
+        .map(Message::from)
+        .collect();
+    ui.details(&causes);
 }
 
 /// [`fail`] for a failure on a filesystem path.
@@ -42,6 +52,7 @@ fn fail(ui: &Ui, report: &mut Report, action: &str, target: &str, err: &anyhow::
 /// already have.
 fn fail_path(ui: &Ui, report: &mut Report, action: &str, path: &Path, err: &anyhow::Error) {
     ui.report_failure(action, &tilde_path(path), err);
+    show_causes(ui, err);
     report.push_error(action, &path_string(path), err);
 }
 
@@ -138,6 +149,8 @@ pub struct CleanerOptions {
     pub delete_gone: bool,
     /// Shell command replacing `git worktree remove`; `None` uses Git.
     pub delete_worktree: Option<String>,
+    /// A problem found while resolving the settings, reported with the run's own warnings.
+    pub config_warning: Option<Message>,
     /// Shell command replacing the checked local branch deletion; `None` uses Git.
     pub delete_branch: Option<String>,
     /// Hooks run around each deletion; `None` runs nothing.
@@ -213,7 +226,8 @@ fn local_prompt(has_branches: bool, has_orphans: bool) -> &'static str {
 /// The candidate branches whose (actionable) worktree has uncommitted changes.
 ///
 /// Probes run concurrently but are reduced in candidate order. A worktree
-/// whose status cannot be read counts as clean and yields a warning, returned
+/// whose status cannot be read counts as dirty, because nothing proves that removing
+/// it is safe. It also yields a warning, returned
 /// alongside so the caller can surface it outside any spinner.
 #[expect(
     clippy::too_many_arguments,
@@ -236,9 +250,9 @@ fn dirty_branches(
         .collect();
     let probes = parallel::map(&to_probe, jobs, |_, (_, wt)| {
         git.worktree_dirty(&wt.path, ignore_locks).map_err(|e| {
-            Message::new("Could not check status of ")
-                .value(tilde_path(&wt.path))
-                .text(format!(": {e}"))
+            Message::new("Could not check the status of ")
+                .path(&wt.path)
+                .text(format!(": {}", crate::message::summary(&e)))
         })
     });
 
@@ -250,7 +264,10 @@ fn dirty_branches(
                 dirty.insert((*branch).clone());
             }
             Ok(false) => {}
-            Err(message) => warnings.push(message),
+            Err(message) => {
+                dirty.insert((*branch).clone());
+                warnings.push(message);
+            }
         }
     }
     (dirty, warnings)
@@ -267,6 +284,27 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
     git.worktree_list()?;
     let mut report = Report::new(opts.dry_run, opts.effort, opts.min_age, opts.jobs.max(1));
     report.forge = opts.forge;
+    if let Some(warning) = &opts.config_warning {
+        warn(ui, &mut report, warning);
+    }
+
+    // The fetch reports an unknown remote by failing. Without it, a mistyped name would
+    // only look like a remote that has nothing to delete.
+    if opts.no_fetch
+        && opts.remotes.is_empty()
+        && let Some(remotes) = &deletion_remotes
+    {
+        let available = git.remotes()?;
+        for remote in remotes.iter().filter(|r| !available.contains(r)) {
+            warn(
+                ui,
+                &mut report,
+                Message::new("wipe.remote names an unknown remote: ")
+                    .yellow_value(remote)
+                    .text(". Remove it with `git wipe config remove remote <NAME>`, or add the remote to Git."),
+            );
+        }
+    }
 
     // Read protection and ignore rules once; every detection pass shares them.
     let filter = Filter::load(git, config)?;
@@ -349,7 +387,7 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                             refreshed_remotes.insert(remote.clone());
                             progress.item_finished(
                                 index,
-                                &format!("{} updated", console::style(remote).cyan()),
+                                &format!("{} updated", console::style(remote).for_stderr().cyan()),
                                 true,
                             );
                             report.fetch.remotes.push(RemoteFetch {
@@ -360,7 +398,7 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                         Err(e) => {
                             progress.item_finished(
                                 index,
-                                &format!("{} failed", console::style(remote).red()),
+                                &format!("{} failed", console::style(remote).for_stderr().red()),
                                 false,
                             );
                             errors.push((remote.clone(), e));
@@ -490,7 +528,10 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                             if let Some(progress) = &mut progress {
                                 progress.item_finished(
                                     index,
-                                    &format!("{} updated", console::style(branch).cyan()),
+                                    &format!(
+                                        "{} updated",
+                                        console::style(branch).for_stderr().cyan()
+                                    ),
                                     true,
                                 );
                             }
@@ -500,7 +541,10 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                             if let Some(progress) = &mut progress {
                                 progress.item_finished(
                                     index,
-                                    &format!("{} failed", console::style(branch).red()),
+                                    &format!(
+                                        "{} failed",
+                                        console::style(branch).for_stderr().red()
+                                    ),
                                     false,
                                 );
                             }
@@ -895,7 +939,10 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
             // so it stays here), then probe them concurrently.
             let to_scan: Vec<(&String, &Worktree)> = candidates
                 .iter()
-                .filter(|branch| selected.contains(&format!("branch:{branch}")))
+                // Without worktree removal there is nothing to authorize.
+                .filter(|branch| {
+                    !opts.no_worktrees && selected.contains(&format!("branch:{branch}"))
+                })
                 .filter_map(|branch| wt_map.get(branch).map(|wt| (branch, wt)))
                 .filter(|(_, wt)| worktree_guard(wt, &young, &small, &busy).is_none())
                 .collect();
@@ -913,11 +960,12 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                     Ok(v) => v,
                     Err(e) => {
                         warnings.push(
-                            Message::new("Could not check status of ")
-                                .value(tilde_path(&wt.path))
-                                .text(format!(": {e}")),
+                            Message::new("Could not check the status of ")
+                                .path(&wt.path)
+                                .text(format!(": {}", crate::message::summary(&e))),
                         );
-                        false
+                        // Failed inspection must never authorize removal.
+                        true
                     }
                 };
                 Scan { dirty, warnings }
@@ -952,8 +1000,10 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                         format!("{b} ({})", tilde_path(&wt.path))
                     })
                     .collect();
-                let f_hints: Vec<String> =
-                    problematic.iter().map(|_| "dirty".to_string()).collect();
+                let f_hints: Vec<String> = problematic
+                    .iter()
+                    .map(|_| "dirty or status unknown".to_string())
+                    .collect();
                 let f_defaults: Vec<bool> = vec![opts.force; problematic.len()];
 
                 let f_selected = if opts.yes {
@@ -994,7 +1044,7 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                             Message::new("Skipping ")
                                 .yellow_value(branch)
                                 .text(" (")
-                                .value(tilde_path(&wt.path))
+                                .path(&wt.path)
                                 .text("); worktree and branch left untouched."),
                         );
                     }
@@ -1091,12 +1141,15 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                                     }
                                     ui.success(&format!(
                                         "{} removed.",
-                                        console::style(tilde_path(&wt.path)).cyan(),
+                                        console::style(tilde_path(&wt.path)).for_stderr().cyan(),
                                     ));
                                     ItemStatus::Removed
                                 }
                                 Err(e) => {
                                     fail_path(ui, &mut report, "remove", &wt.path, &e);
+                                    // The branch may still be checked out: deleting it now would
+                                    // orphan the worktree, or report the same failure twice.
+                                    skip_set.insert(branch.clone());
                                     ItemStatus::Failed
                                 }
                             };
@@ -1126,9 +1179,12 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                             warn(
                                 ui,
                                 &mut report,
-                                Message::new("Could not check orphan ")
-                                    .value(tilde_path(&wt.path))
-                                    .text(format!(": {err}; explicit force is required.")),
+                                Message::new("Could not check orphan ").path(&wt.path).text(
+                                    format!(
+                                        ": {}; explicit force is required.",
+                                        crate::message::summary(&err)
+                                    ),
+                                ),
                             );
                             true
                         }
@@ -1155,6 +1211,13 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                             size_kb: sizes.get(&wt.path).map(|&b| b / 1024),
                             stale_lock: stale_locks.get(&wt.path).cloned(),
                         });
+                        warn(
+                            ui,
+                            &mut report,
+                            Message::new("Skipping orphan worktree ")
+                                .path(&wt.path)
+                                .text(": it has uncommitted changes. Inspect it, then use --force to remove it."),
+                        );
                         continue;
                     }
                     if let Some(mut locked) = pending_locks.remove(&wt.path) {
@@ -1219,7 +1282,7 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                                 }
                                 ui.success(&format!(
                                     "{} removed.",
-                                    console::style(tilde_path(&wt.path)).cyan(),
+                                    console::style(tilde_path(&wt.path)).for_stderr().cyan(),
                                 ));
                                 ItemStatus::Removed
                             }
@@ -1244,6 +1307,22 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                     ui.summary(wt_removed, "worktree", "worktrees", "removed");
                     if freed_bytes > 0 {
                         ui.freed(freed_bytes);
+                    }
+                }
+            }
+
+            // `--no-worktrees` keeps every worktree, and so the branches checked out in them.
+            if opts.no_worktrees {
+                for branch in &candidates {
+                    if let Some(wt) = wt_map.get(branch)
+                        && selected.contains(&format!("branch:{branch}"))
+                    {
+                        skip_set.insert(branch.clone());
+                        ui.muted(&format!(
+                            "  Skipping branch {}: it is checked out in {}, which --no-worktrees keeps.",
+                            console::style(branch).for_stderr().cyan(),
+                            console::style(tilde_path(&wt.path)).for_stderr().cyan()
+                        ));
                     }
                 }
             }
@@ -1363,12 +1442,13 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
             let pr_merged = merged.pr_merged;
             let pr_closed = merged.pr_closed;
             let forge_decided = merged.forge_answered;
+            let expected_tips = merged.expected_tips;
             let merged = merged.candidates;
 
             if merged.is_empty() {
                 ui.muted(&format!(
                     "No merged remote branches on {}.",
-                    console::style(remote).cyan()
+                    console::style(remote).for_stderr().cyan()
                 ));
                 report.remotes.push(RemoteReport {
                     remote: remote.clone(),
@@ -1440,7 +1520,7 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                     ItemStatus::DryRun
                 } else {
                     let result = ui.spinner(&format!("Deleting {remote}/{branch}…"), || {
-                        git.remote_branch_delete(remote, branch)
+                        git.remote_branch_delete(remote, branch, &expected_tips[branch])
                     });
                     match result {
                         Ok(()) => {
@@ -1549,13 +1629,15 @@ fn deletion_remotes(
 
 /// Why git-wipe must leave a worktree alone.
 ///
-/// Guarded worktrees are reported and skipped by the dirty/unmerged scan and
+/// Guarded worktrees are reported and skipped by the dirty scan and
 /// removal loops. Their branches remain visible in the multiselect, but neither
 /// the guarded worktree nor its branch can be removed. Guarded orphans are
 /// omitted from selection. Sharing this decision keeps visibility from being
 /// mistaken for removal eligibility.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WorktreeGuard<'a> {
+    /// It is the main worktree, which holds the repository itself.
+    Main,
     /// A process still uses this checkout; PID/comm make the skip actionable.
     Busy(&'a crate::process::Process),
     /// `git worktree lock` was used on it.
@@ -1570,6 +1652,7 @@ impl WorktreeGuard<'_> {
     /// How the guarded worktree appears in the JSON report.
     fn status(self) -> ItemStatus {
         match self {
+            Self::Main => ItemStatus::Skipped,
             Self::Busy(_) => ItemStatus::Busy,
             Self::Locked => ItemStatus::Locked,
             Self::TooYoung => ItemStatus::TooYoung,
@@ -1580,6 +1663,12 @@ impl WorktreeGuard<'_> {
     /// The informational line shown to the user.
     fn skip_message(self, wt: &Worktree, min_age: MinAge, min_size: Size) -> String {
         match self {
+            Self::Main => format!(
+                "  Skipping main worktree {} (branch: {}): it holds the repository. \
+                 Switch it to another branch to delete this one.",
+                console::style(tilde_path(&wt.path)).for_stderr().cyan(),
+                wt.branch.as_deref().unwrap_or("detached")
+            ),
             Self::Busy(process) => format!(
                 "  Skipping busy worktree {}: pid {} ({}) is still running. Stop it, or use --force to remove anyway.",
                 console::style(tilde_path(&wt.path)).for_stderr().cyan(),
@@ -1602,7 +1691,9 @@ fn worktree_guard<'a>(
     small: &HashSet<PathBuf>,
     busy: &'a HashMap<PathBuf, crate::process::Process>,
 ) -> Option<WorktreeGuard<'a>> {
-    if wt.is_locked {
+    if wt.is_main {
+        Some(WorktreeGuard::Main)
+    } else if wt.is_locked {
         Some(WorktreeGuard::Locked)
     } else if let Some(process) = busy.get(&wt.path) {
         Some(WorktreeGuard::Busy(process))
@@ -1619,8 +1710,8 @@ fn worktree_guard<'a>(
 ///
 /// When the reason embeds a pid that is confirmed alive, the message names
 /// the still-running owner instead of the raw reason alone: a dead pid never
-/// reaches this function, since [`resolve_stale_lock`] clears such locks
-/// before `worktree_guard` is ever consulted.
+/// reaches this function, since `run` hides such locks before consulting
+/// `worktree_guard`, and [`resolve_stale_lock`] clears them once removal is authorized.
 fn format_locked_skip_message(wt: &Worktree) -> String {
     let branch_label = wt.branch.as_deref().unwrap_or("detached");
     match &wt.lock_reason {
@@ -1824,8 +1915,9 @@ fn delete_branch(
         ..Default::default()
     };
     // The tip check comes first so that a hook never runs for a branch that is
-    // about to be left alone because it moved since analysis.
+    // about to be left alone because it moved since analysis or is still in use.
     git.check_branch_tip(branch, tip)?;
+    git.check_branch_not_checked_out(branch)?;
     run_before_hook(
         git,
         "beforeDeleteBranch",
@@ -1833,8 +1925,10 @@ fn delete_branch(
         target,
     )?;
     if let Some(command) = command {
-        // A before-hook may have moved the branch; the command has no atomic check.
+        // A before-hook may have moved the branch or checked it out; the command has
+        // no atomic check and `git update-ref -d` accepts a checked-out branch.
         git.check_branch_tip(branch, tip)?;
+        git.check_branch_not_checked_out(branch)?;
         user_command::run(
             command,
             Some(&git.main_worktree()?),
@@ -1905,7 +1999,9 @@ fn remove_worktree(
     }
     let target = user_command::Target {
         worktree: Some(&wt.path),
-        branch: wt.branch.as_deref(),
+        // An orphan records the name of a branch that no longer exists: a command must
+        // fall back to the path instead of looking that branch up.
+        branch: wt.branch.as_deref().filter(|_| !orphan),
         tip: expected_tip.map(|(_, tip)| tip),
         force,
     };
@@ -1992,6 +2088,7 @@ mod tests {
             no_worktrees: false,
             delete_gone: false,
             delete_worktree: None,
+            config_warning: None,
             delete_branch: None,
             hooks: Hooks::default(),
             effort: Effort::Standard,
@@ -2066,7 +2163,7 @@ mod tests {
     }
 
     #[test]
-    fn run_no_merged_branches() -> Result<()> {
+    fn a_run_without_merged_branches_succeeds() -> Result<()> {
         let (_dir, git) = crate::test_helpers::init_repo()?;
         let config = default_config();
         let ui = Ui::new();
@@ -2127,6 +2224,7 @@ mod tests {
             no_worktrees: true,
             delete_gone: false,
             delete_worktree: None,
+            config_warning: None,
             delete_branch: None,
             hooks: Hooks::default(),
             effort: Effort::Standard,
@@ -2208,6 +2306,7 @@ mod tests {
                 path: path.to_path_buf(),
                 branch: Some(branch.to_string()),
                 is_bare: false,
+                is_main: false,
                 is_locked: false,
                 lock_reason: None,
             },
@@ -2252,7 +2351,7 @@ mod tests {
     }
 
     #[test]
-    fn dirty_branches_warns_and_assumes_clean_when_status_fails() -> Result<()> {
+    fn a_worktree_whose_status_cannot_be_read_counts_as_dirty() -> Result<()> {
         let (dir, git) = crate::test_helpers::init_repo_with_branches()?;
         let missing = dir.path().join("does-not-exist");
         let wt_map: HashMap<String, Worktree> =
@@ -2269,10 +2368,10 @@ mod tests {
             true,
         );
 
-        assert!(found.is_empty());
+        assert_eq!(found, HashSet::from(["gone".to_string()]));
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(
-            warnings[0].contains("Could not check status"),
+            warnings[0].contains("Could not check the status"),
             "{warnings:?}"
         );
         Ok(())
@@ -2601,6 +2700,7 @@ mod tests {
             path: PathBuf::from("/tmp/wt"),
             branch: Some("feature/x".to_string()),
             is_bare: false,
+            is_main: false,
             is_locked: true,
             lock_reason: None,
         };
@@ -2616,6 +2716,7 @@ mod tests {
             path: PathBuf::from("/tmp/wt"),
             branch: Some("feature/x".to_string()),
             is_bare: false,
+            is_main: false,
             is_locked: true,
             lock_reason: Some("do not touch".to_string()),
         };
@@ -2632,6 +2733,7 @@ mod tests {
             path: PathBuf::from("/tmp/wt"),
             branch: Some("feature/x".to_string()),
             is_bare: false,
+            is_main: false,
             is_locked: false,
             lock_reason: None,
         };
@@ -2648,6 +2750,7 @@ mod tests {
             path: PathBuf::from("/tmp/wt"),
             branch: Some("feature/x".to_string()),
             is_bare: false,
+            is_main: false,
             is_locked: false,
             lock_reason: None,
         };
@@ -2664,6 +2767,7 @@ mod tests {
             path: PathBuf::from("/tmp/wt"),
             branch: None,
             is_bare: false,
+            is_main: false,
             is_locked: true,
             lock_reason: None,
         };
@@ -2693,6 +2797,7 @@ mod tests {
             path: PathBuf::from("/tmp/wt"),
             branch: None,
             is_bare: false,
+            is_main: false,
             is_locked: false,
             lock_reason: None,
         };
@@ -2714,6 +2819,7 @@ mod tests {
             path: PathBuf::from("/tmp/wt"),
             branch: Some("feature/x".to_string()),
             is_bare: false,
+            is_main: false,
             is_locked: true,
             lock_reason: Some(format!("pid={}", std::process::id())),
         };
@@ -2734,6 +2840,7 @@ mod tests {
             path: PathBuf::from("/tmp/wt"),
             branch: Some("feature/x".to_string()),
             is_bare: false,
+            is_main: false,
             is_locked: true,
             lock_reason: Some("do not touch".to_string()),
         };
@@ -2753,6 +2860,7 @@ mod tests {
             path: PathBuf::from("/tmp/wt"),
             branch: Some("feature/x".to_string()),
             is_bare: false,
+            is_main: false,
             is_locked: true,
             lock_reason: Some(format!("pid={}", std::process::id())),
         };
@@ -3889,6 +3997,107 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn the_main_worktree_is_never_handed_to_a_configured_command() -> Result<()> {
+        use crate::test_helpers::git_in;
+        for unborn in [false, true] {
+            let (dir, _git) = crate::test_helpers::init_repo()?;
+            let main = dir.path();
+            git_in(main, &["branch", "topic"])?;
+            if unborn {
+                // A branch without commits has no ref, exactly like an orphan's.
+                git_in(main, &["checkout", "--orphan", "topic-unborn"])?;
+            } else {
+                git_in(main, &["checkout", "topic"])?;
+            }
+            let linked = main.join("linked");
+            git_in(main, &["worktree", "add", linked.to_str().unwrap(), "main"])?;
+            let marker = main.join("command-ran");
+            let mut opts = opts_yes_skip_network();
+            opts.force = true;
+            opts.no_check_busy = true;
+            opts.delete_worktree = Some(format!("touch '{}'", marker.display()));
+
+            let report = run(
+                &Git::with_workdir(false, &linked),
+                &default_config(),
+                &Ui::new(),
+                &opts,
+            )?;
+
+            assert!(!marker.exists(), "unborn={unborn}");
+            assert_eq!(report.summary.errors, 0, "{:?}", report.errors);
+            assert_eq!(report.summary.worktrees_removed, 0);
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_orphan_worktree_command_receives_the_path_but_no_branch() -> Result<()> {
+        let (dir, git, wt_path) = crate::test_helpers::init_repo_with_worktree()?;
+        crate::test_helpers::git_in(dir.path(), &["update-ref", "-d", "refs/heads/feature/wt"])?;
+        let log = tempfile::NamedTempFile::new()?;
+        let mut opts = opts_yes_skip_network();
+        opts.force = true;
+        opts.delete_worktree = Some(format!(
+            "printf '%s' \"${{GIT_WIPE_BRANCH-unset}}\" > '{}'; git worktree remove --force \"$GIT_WIPE_WORKTREE\"",
+            log.path().display()
+        ));
+
+        let report = run(&git, &default_config(), &Ui::new(), &opts)?;
+
+        assert_eq!(report.summary.errors, 0, "{:?}", report.errors);
+        assert!(!Path::new(&wt_path).exists());
+        assert_eq!(std::fs::read_to_string(log.path())?, "unset");
+        Ok(())
+    }
+
+    #[test]
+    fn skipping_a_dirty_orphan_worktree_is_explained() -> Result<()> {
+        let (dir, git, wt_path) = crate::test_helpers::init_repo_with_worktree()?;
+        crate::test_helpers::git_in(dir.path(), &["update-ref", "-d", "refs/heads/feature/wt"])?;
+        std::fs::write(Path::new(&wt_path).join("draft.txt"), "keep me")?;
+
+        let report = run(
+            &git,
+            &default_config(),
+            &Ui::new(),
+            &opts_yes_skip_network(),
+        )?;
+
+        assert!(Path::new(&wt_path).exists());
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("Skipping orphan worktree") && w.contains("--force")),
+            "{:?}",
+            report.warnings
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_dry_run_does_not_announce_removing_a_worktree_it_cannot_inspect() -> Result<()> {
+        let (_dir, git, wt_path) = crate::test_helpers::init_repo_with_worktree()?;
+        // Git still registers the worktree, but can no longer read its status.
+        std::fs::remove_file(Path::new(&wt_path).join(".git"))?;
+        std::fs::write(Path::new(&wt_path).join(".git"), "gitdir: /nonexistent")?;
+        for dry_run in [true, false] {
+            let mut opts = opts_yes_skip_network();
+            opts.dry_run = dry_run;
+
+            let report = run(&git, &default_config(), &Ui::new(), &opts)?;
+
+            assert_eq!(report.summary.errors, 0, "{:?}", report.errors);
+            assert_eq!(report.local.worktrees[0].status, ItemStatus::Skipped);
+            assert!(git.branch_exists("feature/wt")?);
+        }
+        Ok(())
+    }
+
     // ── Hooks ────────────────────────────────────────────────────────
 
     /// A shell command that appends `label` and the worktree/branch variables to `log`.
@@ -3938,11 +4147,66 @@ mod tests {
 
         let report = run(&git, &default_config(), &Ui::new(), &opts)?;
 
-        assert!(report.summary.errors >= 1);
+        // One failure is reported once: the branch deletion is not even attempted.
+        assert_eq!(report.summary.errors, 1, "{:?}", report.errors);
+        // The user needs the hook's own output to fix it.
+        let details = report.errors[0].details.join("\n");
+        assert!(details.contains("exited with status 1"), "{details}");
+        assert!(details.contains("refused"), "{details}");
         assert_eq!(report.summary.worktrees_removed, 0);
         assert!(Path::new(&wt_path).exists());
-        // Git refuses to delete a branch that is still checked out, so it stays too.
         assert!(git.branch_exists("feature/wt")?);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_branch_command_never_deletes_a_branch_whose_worktree_was_kept() -> Result<()> {
+        for (removal, no_worktrees, dry_run, errors) in [
+            ("exit 1", false, false, 1),
+            ("true", true, false, 0),
+            ("true", true, true, 0),
+        ] {
+            let (_dir, git, wt_path) = crate::test_helpers::init_repo_with_worktree()?;
+            let mut opts = opts_yes_skip_network();
+            opts.no_worktrees = no_worktrees;
+            opts.dry_run = dry_run;
+            opts.delete_worktree = Some(removal.to_string());
+            // Unlike `git branch -d`, this command accepts a checked-out branch.
+            opts.delete_branch =
+                Some("git update-ref -d \"refs/heads/$GIT_WIPE_BRANCH\"".to_string());
+
+            let report = run(&git, &default_config(), &Ui::new(), &opts)?;
+
+            assert_eq!(report.summary.errors, errors, "{:?}", report.errors);
+            assert!(Path::new(&wt_path).exists());
+            assert!(git.branch_exists("feature/wt")?);
+            let entry = report
+                .local
+                .branches
+                .iter()
+                .find(|b| b.branch == "feature/wt")
+                .expect("the kept branch should still be reported");
+            assert_eq!(entry.status, ItemStatus::Skipped);
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_branch_checked_out_by_a_before_hook_is_not_deleted_by_the_command() -> Result<()> {
+        let (dir, git) = crate::test_helpers::init_repo_with_branches()?;
+        let linked = dir.path().join("late-checkout");
+        let mut opts = opts_yes_skip_network();
+        opts.hooks.before_delete_branch = Some(format!(
+            "git worktree add '{}' \"$GIT_WIPE_BRANCH\"",
+            linked.display()
+        ));
+        opts.delete_branch = Some("git update-ref -d \"refs/heads/$GIT_WIPE_BRANCH\"".to_string());
+
+        run(&git, &default_config(), &Ui::new(), &opts)?;
+
+        assert!(git.branch_exists("feature/done")?);
         Ok(())
     }
 

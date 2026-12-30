@@ -16,7 +16,7 @@ state changed after the analysis.
 Each of these should be enforced by a hook or a test. An invariant nothing
 checks is a comment, and it will be violated.
 
-1. **A branch is deleted only while its tip is still the analyzed tip.** A tip
+1. **A local or remote branch is deleted only while its tip is still the analyzed tip.** A tip
    that moves after the analysis, a checkout created after selection, or a
    replaced ref survives — enforced by `tests/analyzed_tip.rs`.
 
@@ -62,8 +62,8 @@ carry the two things the user does not already know: what specifically failed,
 and what to do about it. Build user-facing text with `Message` so that values
 such as branch names and paths are highlighted in the terminal. Where a caller
 has to react to the kind of failure (`GitCommandError`, `ForgeError`), define a
-typed error with `thiserror`. `main.rs` renders the error chain in
-`report_error`.
+typed error, with `thiserror` unless its message needs its own rendering code.
+`main.rs` renders the error chain in `report_error`.
 
 **Test names are sentences.** `an_unchanged_input_produces_no_output`, not
 `test_run_2`. The name should say what would be broken if it failed.
@@ -89,8 +89,8 @@ handoff or PR description.
 ## This repository is generated from a template
 
 The toolchain, hooks, CI and release workflows come from
-[rust.tpl](https://github.com/noirbizarre/rust.tpl) and are updated with
-`git tpl update`. Files carrying template-owned content end with
+[rust.tpl](https://github.com/noirbizarre/rust.tpl). `mise tpl:update` fetches the
+latest render and `mise tpl:merge` applies it. Files carrying template-owned content end with
 project-specific section markers: add below them. Global mise tools instead go
 between the begin/end project-specific tools markers inside `[tools]`.
 

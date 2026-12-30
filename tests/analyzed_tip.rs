@@ -239,3 +239,56 @@ exec "$REAL_GIT" "$@"
         "{report}"
     );
 }
+
+#[test]
+fn a_remote_branch_updated_and_fetched_after_the_analysis_survives() {
+    let dir = common::init_repo();
+    common::configure(&dir);
+    let p = dir.path();
+    let outside = tempfile::tempdir().unwrap();
+    let bare = outside.path().join("remote.git");
+    let bare = bare.to_str().unwrap();
+    git(p, &["init", "--bare", "--initial-branch=main", bare]);
+    git(p, &["remote", "add", "origin", bare]);
+    git(p, &["push", "origin", "main", "main:refs/heads/topic"]);
+    git(p, &["fetch", "origin"]);
+    let analyzed = git(p, &["rev-parse", "origin/topic"]);
+    let bin = tempfile::tempdir().unwrap();
+    // Another contributor pushes, and an editor fetches, just before the deletion:
+    // the remote-tracking ref then agrees with the remote again.
+    executable(
+        bin.path(),
+        "git",
+        r#"#!/bin/sh
+set -eu
+if [ "$1" = push ]; then
+    new=$("$REAL_GIT" commit-tree -p origin/topic -m 'concurrent work' 'origin/topic^{tree}')
+    "$REAL_GIT" push --quiet origin "$new:refs/heads/topic"
+    "$REAL_GIT" fetch --quiet origin
+fi
+exec "$REAL_GIT" "$@"
+"#,
+    );
+    let path = std::env::join_paths(
+        std::iter::once(bin.path().to_path_buf())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let output = Command::new(assert_cmd::cargo::cargo_bin!("git-wipe"))
+        .current_dir(p)
+        .env("PATH", path)
+        .env("REAL_GIT", real_git())
+        .args(["--yes", "--remote-only", "--remote", "origin"])
+        .args(["--no-fetch", "--no-pull", "--json"])
+        .output()
+        .unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|error| panic!("{error}: {output:?}"));
+    let survivor = git(p, &["ls-remote", "origin", "refs/heads/topic"]);
+    assert!(!survivor.is_empty(), "{report}");
+    assert!(!survivor.starts_with(&analyzed), "{survivor}");
+    assert_eq!(
+        report["remotes"][0]["branches"][0]["status"], "failed",
+        "{report}"
+    );
+}

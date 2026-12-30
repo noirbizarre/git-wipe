@@ -3,7 +3,8 @@
 //! Configuration is read from any git config scope. Setup and default edits
 //! write to the repository-local `.git/config`; explicit global edits target
 //! user-wide settings. [`Config::try_load`] returns `None` when the section is
-//! absent, which is what triggers the wizard in [`load_or_setup`].
+//! absent. That, or a configuration protecting no branch, triggers the wizard in
+//! [`load_or_setup`].
 
 use anyhow::{Context, Result};
 
@@ -337,9 +338,7 @@ impl Config {
             .with_context(|| format!("invalid {SECTION}.checkbusy in git config"))?;
 
         let worktrunk = git
-            .config_get_scoped(&format!("{SECTION}.worktrunk"), scope)?
-            .map(|v| parse_bool(&v))
-            .transpose()
+            .config_get_bool_scoped(&format!("{SECTION}.worktrunk"), scope)
             .with_context(|| format!("invalid {SECTION}.worktrunk in git config"))?;
 
         let delete_worktree = git.config_get_scoped(&format!("{SECTION}.deleteworktree"), scope)?;
@@ -659,8 +658,15 @@ impl Config {
             .as_ref()
             .filter(|c| configured || c.remotes.is_some() || c.no_remote.is_some());
         let (remotes, no_remote) = if available_remotes.is_empty() {
-            ui.muted("No remotes configured. Remote deletion will remain disabled until enabled explicitly.");
-            remote_policy.map_or((None, Some(true)), |c| (c.remotes.clone(), c.no_remote))
+            let (remotes, no_remote) =
+                remote_policy.map_or((None, Some(true)), |c| (c.remotes.clone(), c.no_remote));
+            // Settings kept from an earlier setup may allow deletion: never claim otherwise.
+            ui.muted(if no_remote == Some(true) {
+                "No remotes configured. Remote deletion will remain disabled until enabled explicitly."
+            } else {
+                "No remotes configured. Your settings still allow deleting branches on remotes added later; set wipe.noRemote to true to disable it."
+            });
+            (remotes, no_remote)
         } else {
             let defaults = remote_defaults(&available_remotes, remote_policy);
             ui.muted("Selected remotes allow deleting branches on the remote repositories, not just local remote-tracking refs. Select none to disable remote deletion; fetching and local cleanup still run.");
@@ -1249,7 +1255,7 @@ mod tests {
     }
 
     #[test]
-    fn config_save_without_remotes() -> Result<()> {
+    fn a_configuration_without_remotes_can_be_saved() -> Result<()> {
         let (_dir, git) = crate::test_helpers::init_repo()?;
 
         let config = Config {
@@ -1281,7 +1287,7 @@ mod tests {
     }
 
     #[test]
-    fn config_default() {
+    fn the_default_configuration_protects_main_and_master() {
         let config = Config::default();
         assert_eq!(config.protected, vec!["main", "master"]);
         assert!(config.ignore.is_empty());
@@ -1306,7 +1312,7 @@ mod tests {
     }
 
     #[test]
-    fn config_ignore_roundtrip() -> Result<()> {
+    fn ignore_patterns_survive_a_save_and_reload() -> Result<()> {
         let (_dir, git) = crate::test_helpers::init_repo()?;
 
         let config = Config {
@@ -1482,7 +1488,7 @@ mod tests {
     }
 
     #[test]
-    fn config_effort_roundtrip() -> Result<()> {
+    fn effort_survives_a_save_and_reload() -> Result<()> {
         let (_dir, git) = crate::test_helpers::init_repo()?;
 
         let config = Config {
@@ -1525,7 +1531,7 @@ mod tests {
     }
 
     #[test]
-    fn config_min_size_roundtrip() -> Result<()> {
+    fn min_size_survives_a_save_and_reload() -> Result<()> {
         let (_dir, git) = crate::test_helpers::init_repo()?;
 
         let config = Config {
@@ -1684,7 +1690,7 @@ mod tests {
     }
 
     #[test]
-    fn config_worktrunk_roundtrip() -> Result<()> {
+    fn worktrunk_survives_a_save_and_reload() -> Result<()> {
         let (_dir, git) = crate::test_helpers::init_repo()?;
 
         // Save with worktrunk enabled

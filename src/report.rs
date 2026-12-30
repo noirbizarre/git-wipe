@@ -144,7 +144,7 @@ impl ReportError {
             target: target.to_string(),
             kind,
             message,
-            details: Vec::new(),
+            details: crate::message::causes(err),
         }
     }
 }
@@ -152,7 +152,7 @@ impl ReportError {
 /// Phase 1: fetch and prune.
 #[derive(Debug, Default, Serialize)]
 pub struct FetchPhase {
-    /// `--no-fetch` was used (or there was nothing to fetch).
+    /// `--no-fetch` was used. Having nothing to fetch leaves this `false`.
     pub skipped: bool,
     pub remotes: Vec<RemoteFetch>,
 }
@@ -166,7 +166,7 @@ pub struct RemoteFetch {
 /// Phase 2: fast-forwarding merge targets.
 #[derive(Debug, Default, Serialize)]
 pub struct PullPhase {
-    /// `--no-pull` was used (or no target had an upstream).
+    /// `--no-pull` was used. Having no target to pull leaves this `false`.
     pub skipped: bool,
     pub branches: Vec<PulledBranch>,
 }
@@ -215,7 +215,7 @@ pub struct WorktreeEntry {
     pub kind: WorktreeKind,
     pub status: ItemStatus,
     /// Size in kibibytes, absent when sizing was not requested (no
-    /// `--min-size` or `--size`).
+    /// `--min-size`, `wipe.minSize` or `--size`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size_kb: Option<u64>,
     /// Present when this worktree's lock was found stale (see
@@ -229,7 +229,7 @@ pub struct WorktreeEntry {
 /// A lock is stale when its reason embeds a pid ([`crate::pid::extract_pid`])
 /// that is confirmed dead ([`crate::pid::pid_is_alive`]). Distinct from
 /// [`ItemStatus`], since a stale lock is an audit fact independent of the
-/// item's eventual outcome (removed, skipped for some other reason, dry-run,
+/// item's eventual outcome (removed, dry-run,
 /// or failed).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -334,7 +334,7 @@ impl Report {
 
     /// Record a non-fatal failure. The run keeps going, exactly as in text mode.
     pub fn push_error(&mut self, action: &str, target: &str, err: &anyhow::Error) {
-        self.push_detailed_error(action, target, err, Vec::new());
+        self.push_detailed_error(action, target, err, crate::message::causes(err));
     }
 
     /// [`Self::push_error`] with the lines explaining the failure.

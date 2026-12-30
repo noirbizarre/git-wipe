@@ -65,11 +65,13 @@ fn main() -> ExitCode {
     match if global_config {
         Ok(true)
     } else {
-        git.is_inside_work_tree()
+        git.is_inside_repository()
     } {
         Ok(true) => {}
         Ok(false) => {
-            let err = anyhow::anyhow!("Not a git repository (or any of the parent directories).");
+            let err = anyhow::anyhow!(
+                "Not a git repository (or any of the parent directories). Run git wipe from inside a repository."
+            );
             if cli.json {
                 emit_fatal_json(&cli, &git, &err);
             } else {
@@ -460,7 +462,7 @@ fn handle_config_command(
             let value = config::normalize_value(&full_key, &value)
                 .with_context(|| format!("invalid value for {full_key}"))?;
             git.config_set_scoped(&full_key, &value, write_scope)?;
-            ui.success(&format!("Set {key} = {value}"));
+            ui.success(&format!("Set {full_key} = {value}"));
             Ok(())
         }
 
@@ -642,7 +644,7 @@ fn handle_clean(git: &git::Git, ui: &ui::Ui, cli: &Cli) -> Result<()> {
         config::load_or_setup(git, ui)?
     };
 
-    let delete_worktree = resolve_delete_worktree(ui, &cfg);
+    let (delete_worktree, config_warning) = resolve_delete_worktree(&cfg);
     let effort = resolve_effort(cli, &cfg)?;
     let min_age = resolve_min_age(cli, &cfg);
     let min_size = resolve_min_size(cli, &cfg);
@@ -662,6 +664,7 @@ fn handle_clean(git: &git::Git, ui: &ui::Ui, cli: &Cli) -> Result<()> {
         no_worktrees: cli.no_worktrees,
         delete_gone: cli.delete_gone,
         delete_worktree,
+        config_warning,
         delete_branch: cfg.delete_branch.clone(),
         hooks: cleaner::Hooks {
             before_delete_worktree: cfg.before_delete_worktree.clone(),
@@ -769,14 +772,16 @@ fn resolve_jobs(cli: &Cli, cfg: &config::Config) -> usize {
 /// Resolve the command that removes worktrees, if one replaces `git worktree remove`.
 ///
 /// Priority: `wipe.deleteWorktree` > the deprecated `wipe.worktrunk = true`.
-/// The deprecated setting still works for now and says how to replace it.
-fn resolve_delete_worktree(ui: &ui::Ui, cfg: &config::Config) -> Option<String> {
+/// The deprecated setting still works for now; the returned warning says how to
+/// replace it, and belongs in the JSON report as much as in the terminal.
+fn resolve_delete_worktree(cfg: &config::Config) -> (Option<String>, Option<message::Message>) {
     const GLOBAL_HINT: &str = "Add --global if it is set in your global configuration.";
     match (cfg.worktrunk, &cfg.delete_worktree) {
-        (None, command) => command.clone(),
-        (Some(true), None) => {
-            ui.warning(
-                &message::Message::new(
+        (None, command) => (command.clone(), None),
+        (Some(true), None) => (
+            Some(user_command::WORKTRUNK_RECIPE.to_string()),
+            Some(
+                message::Message::new(
                     "wipe.worktrunk is deprecated and will be removed. It currently runs \
                      wipe.deleteWorktree = ",
                 )
@@ -784,22 +789,22 @@ fn resolve_delete_worktree(ui: &ui::Ui, cfg: &config::Config) -> Option<String> 
                 .text(
                     ". Run `git wipe setup` to store that command, \
                      or see the README for the recipe.",
-                )
-                .terminal(),
-            );
-            Some(user_command::WORKTRUNK_RECIPE.to_string())
-        }
+                ),
+            ),
+        ),
         (Some(value), command) => {
             let reason = if value {
                 "is ignored because wipe.deleteWorktree is set"
             } else {
                 "has no effect"
             };
-            ui.warning(&format!(
-                "wipe.worktrunk is deprecated and {reason}. Remove it with \
-                 `git wipe config unset worktrunk`. {GLOBAL_HINT}"
-            ));
-            command.clone()
+            (
+                command.clone(),
+                Some(message::Message::new(format!(
+                    "wipe.worktrunk is deprecated and {reason}. Remove it with \
+                     `git wipe config unset worktrunk`. {GLOBAL_HINT}"
+                ))),
+            )
         }
     }
 }

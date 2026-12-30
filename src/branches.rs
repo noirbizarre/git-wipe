@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::str::FromStr;
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 
 use crate::config::Config;
@@ -48,9 +48,10 @@ impl Filter {
     /// Read both glob patterns and per-branch flags from the repository.
     pub fn load(git: &Git, config: &Config) -> Result<Self> {
         Ok(Self {
-            protected: build_matcher(&config.protected)?,
+            protected: build_matcher(&config.protected)
+                .with_context(|| invalid_patterns("protected"))?,
             protected_branches: git.branch_protected_list()?.into_iter().collect(),
-            ignored: build_matcher(&config.ignore)?,
+            ignored: build_matcher(&config.ignore).with_context(|| invalid_patterns("ignore"))?,
             ignored_branches: git.branch_ignored_list()?.into_iter().collect(),
         })
     }
@@ -72,6 +73,14 @@ impl Filter {
     pub fn is_excluded(&self, branch: &str) -> bool {
         self.is_ignored(branch) || self.is_protected(branch)
     }
+}
+
+/// Name the setting to fix: the glob error alone only quotes the pattern.
+fn invalid_patterns(key: &str) -> String {
+    format!(
+        "invalid wipe.{key} in git config; list its values with \
+         `git config --show-origin --get-all wipe.{key}` and correct the pattern"
+    )
 }
 
 /// Resolve protected patterns to actual existing local branch names.
@@ -363,7 +372,7 @@ fn run_strategies(
                     // Keep probing the remaining targets, branches and
                     // strategies, but remember why this one could not answer.
                     Err(e) => {
-                        failure.get_or_insert_with(|| e.to_string());
+                        failure.get_or_insert_with(|| crate::message::summary(&e));
                     }
                 };
             }
@@ -447,7 +456,13 @@ pub fn find_merged_local(
                     if !ancestor_warning {
                         found
                             .warnings
-                            .push(format!("Merge detection partially failed: {error}").into());
+                            .push(
+                                format!(
+                                    "Merge detection partially failed: {}. The other branches were still checked.",
+                                    crate::message::summary(&error)
+                                )
+                                .into(),
+                            );
                         ancestor_warning = true;
                     }
                     false
@@ -515,7 +530,7 @@ pub fn find_gone_local(git: &Git, filter: &Filter, merged: &[String]) -> Result<
 /// Which branches are protected or ignored is still read from the local
 /// configuration; only the refs compared against are remote.
 ///
-/// With a `forge`, the pull/merge requests of `remote` are consulted before
+/// With a `forge`, the pull/merge requests of the repositories it selected, which may not be `remote`, are consulted before
 /// anything else, exactly as in [`find_merged_local`]; a branch only counts
 /// when the request ended at the remote branch's current tip.
 pub fn find_merged_remote(
@@ -529,31 +544,31 @@ pub fn find_merged_remote(
     let targets = resolve_merge_targets(git, filter)?;
 
     let mut seen: HashSet<String> = HashSet::new();
-    let mut found = Merged::default();
+    // Read before any detection, so that deletion is only authorized for these commits.
+    let mut found = Merged {
+        expected_tips: git.ref_tips(&format!("refs/remotes/{remote}/"))?,
+        ..Merged::default()
+    };
 
     let remote_branches = git.remote_branches(remote)?;
     let is_target: HashSet<&String> = targets.iter().collect();
     let pool: Vec<Candidate> = remote_branches
         .iter()
         .filter(|b| !is_target.contains(b) && !filter.is_excluded(b))
-        .map(|b| (b.clone(), format!("{remote}/{b}")))
+        // Immutable commits prevent a moving ref from mixing evidence across tips.
+        .filter_map(|b| Some((b.clone(), found.expected_tips.get(b)?.clone())))
         .collect();
 
     if let Some(forge) = forge {
-        match git.ref_tips(&format!("refs/remotes/{remote}/")) {
-            Ok(tips) => forge_pass(
-                forge,
-                // Merge evidence comes from destinations, not necessarily the fork.
-                forge.remotes(),
-                &pool_tips(&pool, &tips),
-                &pool,
-                &mut seen,
-                &mut found,
-            ),
-            Err(e) => found
-                .warnings
-                .push(format!("Forge merge detection skipped: {e}.").into()),
-        }
+        forge_pass(
+            forge,
+            // Merge evidence comes from destinations, not necessarily the fork.
+            forge.remotes(),
+            &pool_tips(&pool, &found.expected_tips),
+            &pool,
+            &mut seen,
+            &mut found,
+        );
     }
 
     let present: HashSet<&String> = remote_branches.iter().collect();
@@ -571,7 +586,8 @@ pub fn find_merged_remote(
     for target in &remote_targets {
         let merged = git.merged_remote_branches(target, remote)?;
         for branch in merged {
-            if filter.is_excluded(&branch) {
+            // A branch that appeared since the tips were read has no commit to pin.
+            if filter.is_excluded(&branch) || !found.expected_tips.contains_key(&branch) {
                 continue;
             }
             if seen.insert(branch.clone()) {
