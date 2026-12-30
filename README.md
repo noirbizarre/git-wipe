@@ -302,7 +302,7 @@ or use `git wipe status --json` for a read-only inventory.
 | `remotes_skipped` | Whether `--local-only` or the configured no-remote preference skipped phase 4 |
 | `remotes` | Phase 4: cleanup candidates (and the `pr_merged`/`pr_closed` subsets) and deletion outcome per remote |
 | `warnings` | Non-fatal messages surfaced during the run |
-| `errors` | Failed operations, each with `action`, `target`, `kind` (`network`, `auth`, `other`) and `message` |
+| `errors` | Failed operations, each with `action`, `target`, `kind` (`network`, `auth`, `other`) and `message`; failed pulls can add `details`, a list of lines naming the blocking files, how to recover and the worktree |
 | `summary` | `local_branches_deleted`, `remote_branches_deleted`, `worktrees_removed`, `errors`, `freed_kb` (bytes freed by removed worktrees, in kibibytes; zero unless `--min-size`/`--size` was given) |
 
 Each local and remote branch entry carries a `reason`: `merged`, `gone`,

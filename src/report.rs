@@ -107,6 +107,9 @@ pub struct ReportError {
     pub target: String,
     pub kind: ErrorKind,
     pub message: String,
+    /// Further explanation, one line per entry: blocking files, how to recover.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub details: Vec<String>,
 }
 
 /// Serializable mirror of [`GitErrorKind`].
@@ -141,6 +144,7 @@ impl ReportError {
             target: target.to_string(),
             kind,
             message,
+            details: Vec::new(),
         }
     }
 }
@@ -330,7 +334,21 @@ impl Report {
 
     /// Record a non-fatal failure. The run keeps going, exactly as in text mode.
     pub fn push_error(&mut self, action: &str, target: &str, err: &anyhow::Error) {
-        self.errors.push(ReportError::new(action, target, err));
+        self.push_detailed_error(action, target, err, Vec::new());
+    }
+
+    /// [`Self::push_error`] with the lines explaining the failure.
+    pub fn push_detailed_error(
+        &mut self,
+        action: &str,
+        target: &str,
+        err: &anyhow::Error,
+        details: Vec<String>,
+    ) {
+        self.errors.push(ReportError {
+            details,
+            ..ReportError::new(action, target, err)
+        });
         self.summary.errors = self.errors.len();
     }
 

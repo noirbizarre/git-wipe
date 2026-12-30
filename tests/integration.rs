@@ -3421,6 +3421,93 @@ fn pull_refuses_divergence_in_every_checkout_location() {
         let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(doc["pull"]["branches"][0]["status"], "failed", "{doc}");
         assert_eq!(git_rev_parse(&work, "target"), before);
+        assert_eq!(
+            doc["errors"][0]["message"], "target and origin/main have diverged",
+            "{location}: {doc}"
+        );
+        let details = doc["errors"][0]["details"].to_string();
+        assert!(
+            details.contains("Rebase target onto origin/main or merge origin/main into it"),
+            "{location}: {doc}"
+        );
+        assert_eq!(
+            details.contains("Worktree: "),
+            location != "unchecked",
+            "{location}: {doc}"
+        );
+    }
+}
+
+#[test]
+fn a_blocked_pull_names_the_blocking_file_and_its_worktree() {
+    for location in ["current", "linked"] {
+        for tracked in [true, false] {
+            let (dir, work, bare) = init_repo_with_remote();
+            let git = |args: &[&str]| {
+                let out = StdCommand::new("git")
+                    .args(args)
+                    .current_dir(&work)
+                    .output()
+                    .unwrap();
+                assert!(
+                    out.status.success(),
+                    "{}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            };
+            if tracked {
+                // The remote changes this file too, so the local edit blocks the update.
+                std::fs::write(work.join("remote-new.txt"), "original").unwrap();
+                git(&["add", "remote-new.txt"]);
+                git(&["commit", "-m", "track the file"]);
+                git(&["push", "origin", "main"]);
+            }
+            let before = git_rev_parse(&work, "main");
+            advance_remote_branch(&bare, dir.path());
+            let checkout = if location == "linked" {
+                let linked = dir.path().join("linked");
+                git(&["checkout", "-b", "elsewhere"]);
+                git(&["worktree", "add", linked.to_str().unwrap(), "main"]);
+                linked
+            } else {
+                work.clone()
+            };
+            let blocking = checkout.join("remote-new.txt");
+            std::fs::write(&blocking, "local work").unwrap();
+
+            let run = |args: &[&str]| {
+                Command::cargo_bin("git-wipe")
+                    .unwrap()
+                    .current_dir(&work)
+                    // Git's wording is asserted below, so its language must be fixed.
+                    .env("LC_ALL", "C")
+                    .args(["-y", "--remote-only"])
+                    .args(args)
+                    .output()
+                    .unwrap()
+            };
+            let cause = if tracked {
+                "Your local changes to the following files would be overwritten"
+            } else {
+                "untracked working tree files would be overwritten"
+            };
+
+            let out = run(&[]);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(stderr.contains(cause), "{location} {tracked}: {stderr}");
+            assert!(stderr.contains("\n    remote-new.txt\n"), "{stderr}");
+            assert!(stderr.contains("\n  Worktree: "), "{stderr}");
+
+            let out = run(&["--json"]);
+            let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            let error = &doc["errors"][0];
+            assert!(error["message"].as_str().unwrap().contains(cause), "{doc}");
+            assert_eq!(error["details"][0], "  remote-new.txt", "{doc}");
+
+            // Explaining the failure must not touch the user's work.
+            assert_eq!(std::fs::read_to_string(&blocking).unwrap(), "local work");
+            assert_eq!(git_rev_parse(&work, "main"), before);
+        }
     }
 }
 
