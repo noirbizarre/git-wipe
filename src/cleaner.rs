@@ -224,7 +224,8 @@ fn local_prompt(has_branches: bool, has_orphans: bool) -> &'static str {
 /// The candidate branches whose (actionable) worktree has uncommitted changes.
 ///
 /// Probes run concurrently but are reduced in candidate order. A worktree
-/// whose status cannot be read counts as clean and yields a warning, returned
+/// whose status cannot be read counts as dirty, because nothing proves that removing
+/// it is safe. It also yields a warning, returned
 /// alongside so the caller can surface it outside any spinner.
 #[expect(
     clippy::too_many_arguments,
@@ -261,7 +262,10 @@ fn dirty_branches(
                 dirty.insert((*branch).clone());
             }
             Ok(false) => {}
-            Err(message) => warnings.push(message),
+            Err(message) => {
+                dirty.insert((*branch).clone());
+                warnings.push(message);
+            }
         }
     }
     (dirty, warnings)
@@ -931,7 +935,8 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                                 .path(&wt.path)
                                 .text(format!(": {}", crate::message::summary(&e))),
                         );
-                        false
+                        // Failed inspection must never authorize removal.
+                        true
                     }
                 };
                 Scan { dirty, warnings }
@@ -966,8 +971,10 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                         format!("{b} ({})", tilde_path(&wt.path))
                     })
                     .collect();
-                let f_hints: Vec<String> =
-                    problematic.iter().map(|_| "dirty".to_string()).collect();
+                let f_hints: Vec<String> = problematic
+                    .iter()
+                    .map(|_| "dirty or status unknown".to_string())
+                    .collect();
                 let f_defaults: Vec<bool> = vec![opts.force; problematic.len()];
 
                 let f_selected = if opts.yes {
@@ -2313,7 +2320,7 @@ mod tests {
     }
 
     #[test]
-    fn dirty_branches_warns_and_assumes_clean_when_status_fails() -> Result<()> {
+    fn a_worktree_whose_status_cannot_be_read_counts_as_dirty() -> Result<()> {
         let (dir, git) = crate::test_helpers::init_repo_with_branches()?;
         let missing = dir.path().join("does-not-exist");
         let wt_map: HashMap<String, Worktree> =
@@ -2330,7 +2337,7 @@ mod tests {
             true,
         );
 
-        assert!(found.is_empty());
+        assert_eq!(found, HashSet::from(["gone".to_string()]));
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(
             warnings[0].contains("Could not check the status"),
@@ -4038,6 +4045,25 @@ mod tests {
             "{:?}",
             report.warnings
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_dry_run_does_not_announce_removing_a_worktree_it_cannot_inspect() -> Result<()> {
+        let (_dir, git, wt_path) = crate::test_helpers::init_repo_with_worktree()?;
+        // Git still registers the worktree, but can no longer read its status.
+        std::fs::remove_file(Path::new(&wt_path).join(".git"))?;
+        std::fs::write(Path::new(&wt_path).join(".git"), "gitdir: /nonexistent")?;
+        for dry_run in [true, false] {
+            let mut opts = opts_yes_skip_network();
+            opts.dry_run = dry_run;
+
+            let report = run(&git, &default_config(), &Ui::new(), &opts)?;
+
+            assert_eq!(report.summary.errors, 0, "{:?}", report.errors);
+            assert_eq!(report.local.worktrees[0].status, ItemStatus::Skipped);
+            assert!(git.branch_exists("feature/wt")?);
+        }
         Ok(())
     }
 
