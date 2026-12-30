@@ -317,8 +317,16 @@ Item statuses are `updated`, `deleted`, `removed`, `skipped`, `locked`, `busy`,
 `too_young`, `too_small`, `failed` or `dry_run`. After arguments are successfully
 parsed, a fatal error still yields a document (with `status: "error"`) and a
 non-zero exit code. Argument-parsing errors use the CLI's text diagnostics instead.
-Worktree entries
-also carry `size_kb` (kibibytes), present only when sizing was requested.
+
+The nested entries carry these fields:
+
+| Entries | Fields |
+| --- | --- |
+| `fetch.remotes` | `name`, `status` |
+| `pull.branches` | `branch`, `remote`, `upstream`, `status` |
+| `local.branches` | `branch`, `reason`, `selected`, `status`, and `worktree` (its path) when it has one |
+| `local.worktrees` | `path`, `branch` when known, `kind` (`branch`, or `orphan` when its branch no longer exists), `status`, and `size_kb` (kibibytes) when sizing was requested |
+| `remotes[].branches` | `branch`, `reason`, `status` |
 
 Each entry in `local.worktrees` also carries an optional `stale_lock` field
 (`pid`, `reason`, `action`: `unlocked` or `would_unlock`), present whenever
@@ -410,13 +418,16 @@ With `--json`, successful configuration edits emit one acknowledgement with
 `get --json` returns `status`, `action`, `target`, `scope` (`effective` or `global`), and
 `values` (an array containing the last value, or all values with `--all`). An absent
 key returns `status: "missing"`, an empty array, and exit status 1.
-Configuration listing retains its inventory schema. Interactive setup requires
+`config list --json` returns every setting in snake case, such as `min_age` for `wipe.minAge`. A setting that is not
+configured is `null`, except `protected` and `ignore`, which are empty lists. Two names are plural: `remotes` and
+`forge_repos`. The document adds `configured` (whether a `[wipe]` section exists), `branch_protected` and
+`branch_ignored` (the branches that carry their own flag). Interactive setup requires
 a terminal and cannot run with `--json`.
 
 Fatal status errors retain the status inventory schema with empty `entries`.
 Fatal cleanup errors preserve requested settings; settings that could not be
 resolved are `null`. Configuration errors contain `version`, `status: "error"`,
-`action`, `target`, and `errors` instead of a cleanup report.
+`action`, `scope`, `target`, and `errors` instead of a cleanup report.
 
 ## Configuration
 
