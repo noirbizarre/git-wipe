@@ -24,8 +24,9 @@ pub fn find_orphan_worktrees(git: &Git, filter: &Filter) -> Result<Vec<Worktree>
     let orphans: Vec<Worktree> = worktrees
         .into_iter()
         .filter(|wt| {
-            // Skip the main worktree (bare) and worktrees without a branch
-            if wt.is_bare {
+            // The main worktree looks orphaned while its branch has no commit yet, but
+            // removing it would remove the repository.
+            if wt.is_bare || wt.is_main {
                 return false;
             }
             match &wt.branch {

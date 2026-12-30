@@ -1556,6 +1556,8 @@ fn deletion_remotes(
 /// mistaken for removal eligibility.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WorktreeGuard<'a> {
+    /// It is the main worktree, which holds the repository itself.
+    Main,
     /// A process still uses this checkout; PID/comm make the skip actionable.
     Busy(&'a crate::process::Process),
     /// `git worktree lock` was used on it.
@@ -1570,6 +1572,7 @@ impl WorktreeGuard<'_> {
     /// How the guarded worktree appears in the JSON report.
     fn status(self) -> ItemStatus {
         match self {
+            Self::Main => ItemStatus::Skipped,
             Self::Busy(_) => ItemStatus::Busy,
             Self::Locked => ItemStatus::Locked,
             Self::TooYoung => ItemStatus::TooYoung,
@@ -1580,6 +1583,12 @@ impl WorktreeGuard<'_> {
     /// The informational line shown to the user.
     fn skip_message(self, wt: &Worktree, min_age: MinAge, min_size: Size) -> String {
         match self {
+            Self::Main => format!(
+                "  Skipping main worktree {} (branch: {}): it holds the repository. \
+                 Switch it to another branch to delete this one.",
+                console::style(tilde_path(&wt.path)).for_stderr().cyan(),
+                wt.branch.as_deref().unwrap_or("detached")
+            ),
             Self::Busy(process) => format!(
                 "  Skipping busy worktree {}: pid {} ({}) is still running. Stop it, or use --force to remove anyway.",
                 console::style(tilde_path(&wt.path)).for_stderr().cyan(),
@@ -1602,7 +1611,9 @@ fn worktree_guard<'a>(
     small: &HashSet<PathBuf>,
     busy: &'a HashMap<PathBuf, crate::process::Process>,
 ) -> Option<WorktreeGuard<'a>> {
-    if wt.is_locked {
+    if wt.is_main {
+        Some(WorktreeGuard::Main)
+    } else if wt.is_locked {
         Some(WorktreeGuard::Locked)
     } else if let Some(process) = busy.get(&wt.path) {
         Some(WorktreeGuard::Busy(process))
@@ -2208,6 +2219,7 @@ mod tests {
                 path: path.to_path_buf(),
                 branch: Some(branch.to_string()),
                 is_bare: false,
+                is_main: false,
                 is_locked: false,
                 lock_reason: None,
             },
@@ -2601,6 +2613,7 @@ mod tests {
             path: PathBuf::from("/tmp/wt"),
             branch: Some("feature/x".to_string()),
             is_bare: false,
+            is_main: false,
             is_locked: true,
             lock_reason: None,
         };
@@ -2616,6 +2629,7 @@ mod tests {
             path: PathBuf::from("/tmp/wt"),
             branch: Some("feature/x".to_string()),
             is_bare: false,
+            is_main: false,
             is_locked: true,
             lock_reason: Some("do not touch".to_string()),
         };
@@ -2632,6 +2646,7 @@ mod tests {
             path: PathBuf::from("/tmp/wt"),
             branch: Some("feature/x".to_string()),
             is_bare: false,
+            is_main: false,
             is_locked: false,
             lock_reason: None,
         };
@@ -2648,6 +2663,7 @@ mod tests {
             path: PathBuf::from("/tmp/wt"),
             branch: Some("feature/x".to_string()),
             is_bare: false,
+            is_main: false,
             is_locked: false,
             lock_reason: None,
         };
@@ -2664,6 +2680,7 @@ mod tests {
             path: PathBuf::from("/tmp/wt"),
             branch: None,
             is_bare: false,
+            is_main: false,
             is_locked: true,
             lock_reason: None,
         };
@@ -2693,6 +2710,7 @@ mod tests {
             path: PathBuf::from("/tmp/wt"),
             branch: None,
             is_bare: false,
+            is_main: false,
             is_locked: false,
             lock_reason: None,
         };
@@ -2714,6 +2732,7 @@ mod tests {
             path: PathBuf::from("/tmp/wt"),
             branch: Some("feature/x".to_string()),
             is_bare: false,
+            is_main: false,
             is_locked: true,
             lock_reason: Some(format!("pid={}", std::process::id())),
         };
@@ -2734,6 +2753,7 @@ mod tests {
             path: PathBuf::from("/tmp/wt"),
             branch: Some("feature/x".to_string()),
             is_bare: false,
+            is_main: false,
             is_locked: true,
             lock_reason: Some("do not touch".to_string()),
         };
@@ -2753,6 +2773,7 @@ mod tests {
             path: PathBuf::from("/tmp/wt"),
             branch: Some("feature/x".to_string()),
             is_bare: false,
+            is_main: false,
             is_locked: true,
             lock_reason: Some(format!("pid={}", std::process::id())),
         };
@@ -3886,6 +3907,42 @@ mod tests {
         assert_eq!(report.summary.errors, 0);
         assert!(Path::new(&wt_path).exists());
         assert!(git.branch_exists("feature/wt")?);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_main_worktree_is_never_handed_to_a_configured_command() -> Result<()> {
+        use crate::test_helpers::git_in;
+        for unborn in [false, true] {
+            let (dir, _git) = crate::test_helpers::init_repo()?;
+            let main = dir.path();
+            git_in(main, &["branch", "topic"])?;
+            if unborn {
+                // A branch without commits has no ref, exactly like an orphan's.
+                git_in(main, &["checkout", "--orphan", "topic-unborn"])?;
+            } else {
+                git_in(main, &["checkout", "topic"])?;
+            }
+            let linked = main.join("linked");
+            git_in(main, &["worktree", "add", linked.to_str().unwrap(), "main"])?;
+            let marker = main.join("command-ran");
+            let mut opts = opts_yes_skip_network();
+            opts.force = true;
+            opts.no_check_busy = true;
+            opts.delete_worktree = Some(format!("touch '{}'", marker.display()));
+
+            let report = run(
+                &Git::with_workdir(false, &linked),
+                &default_config(),
+                &Ui::new(),
+                &opts,
+            )?;
+
+            assert!(!marker.exists(), "unborn={unborn}");
+            assert_eq!(report.summary.errors, 0, "{:?}", report.errors);
+            assert_eq!(report.summary.worktrees_removed, 0);
+        }
         Ok(())
     }
 

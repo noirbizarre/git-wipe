@@ -1967,6 +1967,9 @@ pub struct Worktree {
     pub branch: Option<String>,
     /// Whether this entry is the bare repository itself.
     pub is_bare: bool,
+    /// Whether this is the main worktree, which holds the repository: Git refuses to
+    /// remove it, and a configured command must never receive its path.
+    pub is_main: bool,
     /// Whether the worktree is locked; locked worktrees are never removed.
     pub is_locked: bool,
     /// Reason recorded with the lock, when one was given.
@@ -2131,6 +2134,8 @@ fn parse_worktree_list(output: &[u8]) -> Result<Vec<Worktree>> {
                 path,
                 branch: None,
                 is_bare: false,
+                // Git always lists the main worktree first.
+                is_main: worktrees.is_empty(),
                 is_locked: false,
                 lock_reason: None,
             });
@@ -2780,6 +2785,8 @@ bare
         assert_eq!(worktrees[0].branch.as_deref(), Some("main"));
         assert!(!worktrees[0].is_bare);
         assert!(!worktrees[0].is_locked);
+        assert!(worktrees[0].is_main);
+        assert!(!worktrees[1].is_main);
 
         assert_eq!(
             worktrees[1].path,
