@@ -17,6 +17,10 @@ const BATCH: usize = 40;
 /// closed requests from crowding previously detectable merges out of the query.
 const PER_BRANCH: usize = 20;
 
+/// Most recent force pushes inspected per merged pull request. Bounded because
+/// GitHub limits the nodes one query may ask for.
+const FORCE_PUSHES: usize = 20;
+
 pub struct GitHub {
     project: RemoteUrl,
     agent: ureq::Agent,
@@ -100,11 +104,20 @@ fn build_query(owner: &str, name: &str, branches: &[&str]) -> (String, Value) {
 
     for (i, branch) in branches.iter().enumerate() {
         declarations.push_str(&format!(", $b{i}: String!"));
-        for (alias, state) in [("m", "MERGED"), ("c", "CLOSED")] {
+        // GitHub rebases and force-pushes the upper branches of a stack whenever a
+        // lower one merges, so a local branch often still sits on a replaced head.
+        // The `stack` field is not used: a server that lacks it rejects the query.
+        // Closed requests are left out: their replaced commits landed nowhere.
+        let force_pushes = format!(
+            " timelineItems(itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT], last: {FORCE_PUSHES}) \
+             {{ nodes {{ ... on HeadRefForcePushedEvent {{ beforeCommit {{ oid }} }} }} }}"
+        );
+        for (alias, state, history) in [("m", "MERGED", force_pushes.as_str()), ("c", "CLOSED", "")]
+        {
             // Give merged requests their original search budget despite abandoned requests.
             selections.push_str(&format!(
                 " {alias}{i}: pullRequests(headRefName: $b{i}, states: {state}, first: {PER_BRANCH}) \
-                 {{ nodes {{ headRefOid state }} }}"
+                 {{ nodes {{ headRefOid state{history} }} }}"
             ));
         }
         variables[format!("b{i}")] = json!(branch);
@@ -130,23 +143,41 @@ fn parse_response(data: &Value, branches: &[&str]) -> Result<FinishedHeads, Forg
             .filter_map(|alias| repository.get(alias))
             .filter_map(|r| r.get("nodes").and_then(Value::as_array))
             .flatten()
-            .filter_map(|node| {
-                let state = match node.get("state")?.as_str()? {
-                    "MERGED" => RequestState::Merged,
-                    "CLOSED" => RequestState::Closed,
-                    _ => return None,
-                };
-                Some(RequestHead {
-                    sha: node.get("headRefOid")?.as_str()?.to_string(),
-                    state,
-                })
-            })
+            .flat_map(request_heads)
             .collect();
         if !heads.is_empty() {
             found.insert((*branch).to_string(), heads);
         }
     }
     Ok(found)
+}
+
+/// The commits at which a pull request vouches for its branch: its final head and,
+/// once merged, the published heads that force pushes replaced.
+fn request_heads(node: &Value) -> Vec<RequestHead> {
+    let state = match node.get("state").and_then(Value::as_str) {
+        Some("MERGED") => RequestState::Merged,
+        Some("CLOSED") => RequestState::Closed,
+        _ => return Vec::new(),
+    };
+    let replaced = node
+        .pointer("/timelineItems/nodes")
+        .and_then(Value::as_array)
+        // Never let a closed request vouch for more than its final head.
+        .filter(|_| state == RequestState::Merged)
+        .into_iter()
+        .flatten()
+        // GitHub answers null once it no longer has the replaced commit.
+        .filter_map(|event| event.pointer("/beforeCommit/oid"));
+    node.get("headRefOid")
+        .into_iter()
+        .chain(replaced)
+        .filter_map(Value::as_str)
+        .map(|sha| RequestHead {
+            sha: sha.to_string(),
+            state,
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -189,6 +220,35 @@ mod tests {
                 },
             ])
         );
+    }
+
+    #[test]
+    fn only_merged_requests_vouch_for_heads_replaced_by_force_pushes() {
+        let history = json!({"nodes": [
+            {"beforeCommit": {"oid": "old1"}},
+            {"beforeCommit": null},
+            {"beforeCommit": {"oid": "old2"}},
+        ]});
+        let data = json!({"repository": {
+            "m0": {"nodes": [{"headRefOid": "new", "state": "MERGED", "timelineItems": history}]},
+            "c0": {"nodes": []},
+            "m1": {"nodes": []},
+            "c1": {"nodes": [{"headRefOid": "new", "state": "CLOSED", "timelineItems": history}]},
+        }});
+        let found = parse_response(&data, &["merged", "closed"]).unwrap();
+        let heads = |shas: &[&str], state| -> HashSet<RequestHead> {
+            shas.iter()
+                .map(|sha| RequestHead {
+                    sha: sha.to_string(),
+                    state,
+                })
+                .collect()
+        };
+        assert_eq!(
+            found["merged"],
+            heads(&["new", "old1", "old2"], RequestState::Merged)
+        );
+        assert_eq!(found["closed"], heads(&["new"], RequestState::Closed));
     }
 
     #[test]

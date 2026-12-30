@@ -111,7 +111,8 @@ pub trait Forge: Send + Sync {
     fn describe(&self) -> String;
 
     /// For each of `branches`, the head commits and states of its finished pull/merge
-    /// requests.
+    /// requests. A provider may add the published heads of a merged request that
+    /// force pushes replaced: their work was part of the request too.
     ///
     /// A branch with no finished request is simply absent from the result: that
     /// is "not found", not a failure. Batching is the provider's business.
@@ -203,7 +204,7 @@ pub fn detect_urls(urls: &[(String, String)]) -> Vec<Detection> {
 #[derive(Debug, Clone)]
 pub enum ForgeOutcome {
     /// The forge answered. The map holds the branches whose finished pull/merge
-    /// request ended exactly at the branch tip; every other branch is "not
+    /// request vouches for the exact branch tip; every other branch is "not
     /// found" and left to the git strategies.
     Resolved(HashMap<String, RequestState>),
     /// No provider fits this remote. Not worth a warning on its own.
@@ -225,7 +226,7 @@ pub trait ForgeSource: Sync {
     }
 
     /// Among `tips` (branch name to tip commit), the branches of `remote`
-    /// whose pull/merge request finished at that very commit.
+    /// whose finished pull/merge request had that very commit as a head.
     ///
     /// Matching the commit, not just the name, is what keeps a branch that was
     /// reused or advanced after closure from being offered for cleanup.

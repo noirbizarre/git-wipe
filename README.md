@@ -803,6 +803,15 @@ variables.
 **A branch only counts as `pr-merged` or `pr-closed` if the pull/merge request ended exactly at
 the branch's current tip.** A branch name reused after a merge or closure, or advanced
 since, is not reported, and git judges it as usual.
+
+On GitHub, a **merged** pull request also counts if your branch is still at a commit
+that a force push replaced in that pull request (the last 20 force pushes are
+checked). This covers stacked pull requests: when the lower one merges, GitHub
+rebases the branch above it, and your local copy stays at the previous commit. That
+commit was already pushed, so a branch holding unpushed commits is still kept.
+A commit dropped from the pull request by the force push does not prevent the
+branch from being reported as `pr-merged`.
+
 Among retrieved requests, when both a merged and a closed request match the
 current tip, `pr-merged` wins. Any retrieved matching finished request qualifies;
 another open request does not veto it.
@@ -810,9 +819,9 @@ another open request does not veto it.
 **Forge API failures never make a run fail.** Whatever it cannot answer is left to the
 offline strategies, which behave exactly as without `--forge`:
 
-- *Resolved*: the request was merged or closed at the tip; the branch is
+- *Resolved*: a merged or closed request matches the tip; the branch is
   `pr-merged` or `pr-closed` respectively.
-- *Not found*: no merged or closed request, or one ending elsewhere; git decides.
+- *Not found*: no merged or closed request, or none matching the tip; git decides.
 - *Unsupported*: no usable repository can be inferred; git decides, with one
   warning suggesting an explicit selector.
 - *Unavailable*: network error, rejected or missing credentials, timeout (5s to
