@@ -229,7 +229,7 @@ pub struct WorktreeEntry {
 /// A lock is stale when its reason embeds a pid ([`crate::pid::extract_pid`])
 /// that is confirmed dead ([`crate::pid::pid_is_alive`]). Distinct from
 /// [`ItemStatus`], since a stale lock is an audit fact independent of the
-/// item's eventual outcome (removed, skipped for some other reason, dry-run,
+/// item's eventual outcome (removed, dry-run,
 /// or failed).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]

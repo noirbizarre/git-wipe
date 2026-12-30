@@ -324,7 +324,7 @@ Each entry in `local.worktrees` also carries an optional `stale_lock` field
 (`pid`, `reason`, `action`: `unlocked` or `would_unlock`), present whenever
 that worktree's lock was found stale and cleared -- regardless of its
 eventual `status`, which reflects whatever happened next (`removed`,
-`skipped`, `dry_run`, `failed`).
+`dry_run` or `failed`). An unselected or skipped worktree keeps its lock.
 
 `git wipe status --json` shares the same versioned schema, but carries no
 action or outcome field — `status` never acts:
