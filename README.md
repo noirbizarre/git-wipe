@@ -657,9 +657,9 @@ Choosing remotes in setup explicitly enables remote deletion locally, overriding
 Removing entries from the remote list does not disable deletion; use `noRemote true`.
 Existing configurations without `noRemote` keep their previous deletion behavior.
 
-First-run setup is skipped only when a branch is protected, through `wipe.protected` at any scope or
-`branch.<name>.wipe-protected`. Other inherited settings, such as a global `noRemote`, do not skip it: the wizard
-starts and keeps them. Multi-value remote settings accumulate across Git config scopes;
+First-run setup is skipped only when a `[wipe]` section exists at any scope and a branch is protected, through
+`wipe.protected` or `branch.<name>.wipe-protected`. Other inherited settings, such as a global `noRemote`, do not
+skip it: the wizard starts and keeps them. Multi-value remote settings accumulate across Git config scopes;
 `--remote` replaces the whole deletion list for a single invocation.
 
 Individual branches can also be protected via the standard `[branch]`
