@@ -154,7 +154,7 @@ pub struct AnalysisArgs {
     /// `--min-age`.
     ///
     /// Computing a worktree's size walks its directory tree, so sizing is
-    /// skipped unless this or --size is given.
+    /// skipped unless this, --size or, on a wipe run, wipe.minsize is set.
     #[arg(long, value_name = "SIZE")]
     pub min_size: Option<Size>,
 

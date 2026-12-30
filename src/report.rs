@@ -215,7 +215,7 @@ pub struct WorktreeEntry {
     pub kind: WorktreeKind,
     pub status: ItemStatus,
     /// Size in kibibytes, absent when sizing was not requested (no
-    /// `--min-size` or `--size`).
+    /// `--min-size`, `wipe.minSize` or `--size`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size_kb: Option<u64>,
     /// Present when this worktree's lock was found stale (see

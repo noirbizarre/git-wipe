@@ -303,7 +303,7 @@ or use `git wipe status --json` for a read-only inventory.
 | `remotes` | Phase 4: cleanup candidates (and the `pr_merged`/`pr_closed` subsets) and deletion outcome per remote |
 | `warnings` | Non-fatal messages surfaced during the run |
 | `errors` | Failed operations, each with `action`, `target`, `kind` (`network`, `auth`, `other`) and `message`; `details`, when present, is a list of lines giving the underlying causes, such as the output of a failed hook, or for a failed pull the blocking files, how to recover and the worktree |
-| `summary` | `local_branches_deleted`, `remote_branches_deleted`, `worktrees_removed`, `errors`, `freed_kb` (bytes freed by removed worktrees, in kibibytes; zero unless `--min-size`/`--size` was given) |
+| `summary` | `local_branches_deleted`, `remote_branches_deleted`, `worktrees_removed`, `errors`, `freed_kb` (bytes freed by removed worktrees, in kibibytes; zero unless `--size`, `--min-size` or `wipe.minSize` requested sizing) |
 
 Each local and remote branch entry carries a `reason`: `merged`, `gone`,
 `pr-merged` or `pr-closed` (see [Forge detection](#forge-detection)). The historical
