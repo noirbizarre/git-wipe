@@ -19,6 +19,31 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 > `wipe.deleteWorktree` replaces the deprecated `worktrunk` entry.
 > Run `git wipe config list` to review the result before cleanup.
 
+## [0.10.1](https://github.com/noirbizarre/git-wipe/compare/0.10.0..0.10.1) - 2026-12-30
+
+### 🐛 Bug Fixes
+
+- **pull** Accept target branches that only have unpushed commits - ([8a27946](https://github.com/noirbizarre/git-wipe/commit/8a27946e7c0e797d620982b1263d81b825a497ba))
+- **pull** Explain why a target branch could not be updated - ([10a0e07](https://github.com/noirbizarre/git-wipe/commit/10a0e0723d0026e2710cd32ee4612c25cde911eb))
+- **setup** Run first-run setup when no branch is protected ([#153](https://github.com/noirbizarre/git-wipe/issues/153)) - ([6dd253a](https://github.com/noirbizarre/git-wipe/commit/6dd253afaf66426b1c6a48556ede4d9f38a21f15))
+- **ui** Hide the keyboard footer on confirmations and inputs ([#152](https://github.com/noirbizarre/git-wipe/issues/152)) - ([95f2017](https://github.com/noirbizarre/git-wipe/commit/95f2017a76b08d837261bd0de90ac4a0d38a1407))
+
+### 🧪 Tests
+
+- Cover SHA-256 repositories and malformed object IDs ([#155](https://github.com/noirbizarre/git-wipe/issues/155)) - ([bd73dfb](https://github.com/noirbizarre/git-wipe/commit/bd73dfb8088eccdae42925f30cc5b35566f5cfbf))
+
+### 🏗️ Build
+
+- **deps** Bump vhs from 0.12.1 to 2.0.1 - ([691a7f1](https://github.com/noirbizarre/git-wipe/commit/691a7f11760fae21b101ac28c1556e00a36ea06f))
+- **deps** Update mise tools - ([bb21364](https://github.com/noirbizarre/git-wipe/commit/bb21364c0dacf3a4dbeb2866deab8483e0affae6))
+- **deps** Update cargo dependencies - ([0e3d4aa](https://github.com/noirbizarre/git-wipe/commit/0e3d4aad7bd39c6b26c56ca8e40c51e6a14dad74))
+- **deps** Bump choisir from 0.4.0 to 0.5.1 - ([174e109](https://github.com/noirbizarre/git-wipe/commit/174e1099d42ed6023c08c2efabb5aaf3e1ed3a48))
+- **deps** Bump the rust-dependencies group with 2 updates ([#150](https://github.com/noirbizarre/git-wipe/issues/150)) - ([b6e9da8](https://github.com/noirbizarre/git-wipe/commit/b6e9da8ddce8345174551d193fb9cc9078850b4a))
+
+### Tpl
+
+- Render rust at main - ([341366a](https://github.com/noirbizarre/git-wipe/commit/341366a9038413177ca3e74dd482a3051bd7b1e1))
+
 ## [0.10.0](https://github.com/noirbizarre/git-wipe/compare/0.9.0..0.10.0) - 2026-12-20
 
 ### 💫 Features
