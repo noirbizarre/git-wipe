@@ -42,8 +42,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # The channel comes from the action ref, not rust-toolchain.toml,
-      # and each job installs the components it needs.
+      # Same channel as rust-toolchain.toml, which rustup obeys over the default
+      # this action sets. A job needing another one must set RUSTUP_TOOLCHAIN.
+      # Each job installs the components it needs.
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -201,6 +202,10 @@ jobs:
       # toolchain than the crate itself, and the MSRV is a promise about
       # consuming the library, not about developing it.
       - name: Check
+        env:
+          # rust-toolchain.toml outranks the default toolchain set by the action:
+          # without this, the job silently checks stable instead of the MSRV.
+          RUSTUP_TOOLCHAIN: ${{ steps.msrv.outputs.version }}
         run: cargo check --locked --all-targets
 
   # Link every target on PRs without paying release optimization/LTO costs.

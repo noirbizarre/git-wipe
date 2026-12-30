@@ -64,8 +64,8 @@ handoff or PR description.
 ## This repository is generated from a template
 
 The toolchain, hooks, CI and release workflows come from
-[rust.tpl](https://github.com/noirbizarre/rust.tpl) and are updated with
-`git tpl update`. Files carrying template-owned content end with
+[rust.tpl](https://github.com/noirbizarre/rust.tpl). `mise tpl:update` fetches the
+latest render and `mise tpl:merge` applies it. Files carrying template-owned content end with
 project-specific section markers: add below them. Global mise tools instead go
 between the begin/end project-specific tools markers inside `[tools]`.
 

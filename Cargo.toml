@@ -31,8 +31,9 @@ categories = ["command-line-utilities", "development-tools"]
 # is mapped by hand, from that same catalogue — one override per selected
 # target, so this list never drifts from the publish matrix.
 #
-# `pkg-fmt = "bin"`: the publish workflow uploads the raw executable, not an
-# archive — see publish-release.yaml's "Build and stage the asset" step.
+# `pkg-fmt = "bin"`: these URLs point at the raw executables the publish workflow
+# uploads, not at a release archive — see publish-release.yaml's "Build and stage
+# the asset" step.
 [package.metadata.binstall]
 pkg-fmt = "bin"
 
