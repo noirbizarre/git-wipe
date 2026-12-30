@@ -1175,6 +1175,13 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                             size_kb: sizes.get(&wt.path).map(|&b| b / 1024),
                             stale_lock: stale_locks.get(&wt.path).cloned(),
                         });
+                        warn(
+                            ui,
+                            &mut report,
+                            Message::new("Skipping orphan worktree ")
+                                .path(&wt.path)
+                                .text(": it has uncommitted changes. Inspect it, then use --force to remove it."),
+                        );
                         continue;
                     }
                     if let Some(mut locked) = pending_locks.remove(&wt.path) {
@@ -4006,6 +4013,31 @@ mod tests {
         assert_eq!(report.summary.errors, 0, "{:?}", report.errors);
         assert!(!Path::new(&wt_path).exists());
         assert_eq!(std::fs::read_to_string(log.path())?, "unset");
+        Ok(())
+    }
+
+    #[test]
+    fn skipping_a_dirty_orphan_worktree_is_explained() -> Result<()> {
+        let (dir, git, wt_path) = crate::test_helpers::init_repo_with_worktree()?;
+        crate::test_helpers::git_in(dir.path(), &["update-ref", "-d", "refs/heads/feature/wt"])?;
+        std::fs::write(Path::new(&wt_path).join("draft.txt"), "keep me")?;
+
+        let report = run(
+            &git,
+            &default_config(),
+            &Ui::new(),
+            &opts_yes_skip_network(),
+        )?;
+
+        assert!(Path::new(&wt_path).exists());
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("Skipping orphan worktree") && w.contains("--force")),
+            "{:?}",
+            report.warnings
+        );
         Ok(())
     }
 
