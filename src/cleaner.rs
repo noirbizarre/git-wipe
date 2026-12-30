@@ -288,6 +288,24 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
         warn(ui, &mut report, warning);
     }
 
+    // The fetch reports an unknown remote by failing. Without it, a mistyped name would
+    // only look like a remote that has nothing to delete.
+    if opts.no_fetch
+        && opts.remotes.is_empty()
+        && let Some(remotes) = &deletion_remotes
+    {
+        let available = git.remotes()?;
+        for remote in remotes.iter().filter(|r| !available.contains(r)) {
+            warn(
+                ui,
+                &mut report,
+                Message::new("wipe.remote names an unknown remote: ")
+                    .yellow_value(remote)
+                    .text(". Remove it with `git wipe config remove remote <NAME>`, or add the remote to Git."),
+            );
+        }
+    }
+
     // Read protection and ignore rules once; every detection pass shares them.
     let filter = Filter::load(git, config)?;
     // A local ignore follows its configured upstream, even when the names differ.

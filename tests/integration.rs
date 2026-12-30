@@ -5198,3 +5198,43 @@ fn the_json_report_carries_configuration_deprecation_warnings() {
         "{report}"
     );
 }
+
+#[test]
+fn an_invalid_stored_glob_names_the_setting_to_fix() {
+    for key in ["protected", "ignore"] {
+        let dir = init_repo();
+        configure(&dir);
+        let status = StdCommand::new("git")
+            .current_dir(dir.path())
+            .args(["config", "--add", &format!("wipe.{key}"), "wip/["])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        Command::cargo_bin("git-wipe")
+            .unwrap()
+            .current_dir(dir.path())
+            .args(["--dry-run", "--yes", "--local-only", "--no-fetch"])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains(format!("invalid wipe.{key}")));
+    }
+}
+
+#[test]
+fn an_unknown_configured_remote_is_reported_when_nothing_is_fetched() {
+    let dir = init_repo();
+    configure(&dir);
+    Command::cargo_bin("git-wipe")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["config", "set", "remote", "no-such-remote"])
+        .assert()
+        .success();
+    Command::cargo_bin("git-wipe")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["--dry-run", "--yes", "--no-fetch"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("unknown remote: no-such-remote"));
+}
