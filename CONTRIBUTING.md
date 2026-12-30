@@ -226,7 +226,7 @@ project belongs in the template, not here.
 ## Recording the README demo
 
 Run `mise run demo` to build the current checkout and regenerate
-`docs/images/demo.gif` from `docs/demo.tape`. The task installs VHS and ttyd;
+`docs/images/demo.gif` from `docs/demo.tape`. The task installs VHS;
 Bash, Git and ffmpeg must already be available on your system PATH.
 
 `docs/demo.sh` creates a temporary working repository, a local bare `origin`,
