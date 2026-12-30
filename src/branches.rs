@@ -530,7 +530,7 @@ pub fn find_gone_local(git: &Git, filter: &Filter, merged: &[String]) -> Result<
 /// Which branches are protected or ignored is still read from the local
 /// configuration; only the refs compared against are remote.
 ///
-/// With a `forge`, the pull/merge requests of `remote` are consulted before
+/// With a `forge`, the pull/merge requests of the repositories it selected, which may not be `remote`, are consulted before
 /// anything else, exactly as in [`find_merged_local`]; a branch only counts
 /// when the request ended at the remote branch's current tip.
 pub fn find_merged_remote(

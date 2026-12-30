@@ -3,7 +3,8 @@
 //! Configuration is read from any git config scope. Setup and default edits
 //! write to the repository-local `.git/config`; explicit global edits target
 //! user-wide settings. [`Config::try_load`] returns `None` when the section is
-//! absent, which is what triggers the wizard in [`load_or_setup`].
+//! absent. That, or a configuration protecting no branch, triggers the wizard in
+//! [`load_or_setup`].
 
 use anyhow::{Context, Result};
 

@@ -1629,7 +1629,7 @@ fn deletion_remotes(
 
 /// Why git-wipe must leave a worktree alone.
 ///
-/// Guarded worktrees are reported and skipped by the dirty/unmerged scan and
+/// Guarded worktrees are reported and skipped by the dirty scan and
 /// removal loops. Their branches remain visible in the multiselect, but neither
 /// the guarded worktree nor its branch can be removed. Guarded orphans are
 /// omitted from selection. Sharing this decision keeps visibility from being
@@ -1710,8 +1710,8 @@ fn worktree_guard<'a>(
 ///
 /// When the reason embeds a pid that is confirmed alive, the message names
 /// the still-running owner instead of the raw reason alone: a dead pid never
-/// reaches this function, since [`resolve_stale_lock`] clears such locks
-/// before `worktree_guard` is ever consulted.
+/// reaches this function, since `run` hides such locks before consulting
+/// `worktree_guard`, and [`resolve_stale_lock`] clears them once removal is authorized.
 fn format_locked_skip_message(wt: &Worktree) -> String {
     let branch_label = wt.branch.as_deref().unwrap_or("detached");
     match &wt.lock_reason {

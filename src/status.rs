@@ -203,8 +203,8 @@ pub fn scan(
     let probes = parallel::map(&to_probe, opts.jobs, |_, branch| {
         git.branch_has_unmerged_commits(branch, &targets)
     });
-    // An error means we could not prove containment; assume unmerged, the same
-    // conservative default the cleaner uses, and say so as it does.
+    // An error means we could not prove containment: assume unmerged, so that a row
+    // never looks safer to delete than it is, and say so.
     let mut unmerged: HashMap<&str, bool> = HashMap::new();
     for (probe, branch) in probes.into_iter().zip(&to_probe) {
         let value = probe.unwrap_or_else(|err| {

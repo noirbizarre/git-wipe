@@ -1675,8 +1675,7 @@ impl Git {
     /// Check whether `branch` has at least one commit not present in **any**
     /// of the given `targets`.
     ///
-    /// Used to detect branches that would be rejected by `wt remove` (without
-    /// `--force-delete`) or by `git branch -d`. When `targets` is empty the
+    /// Used by `git wipe status` to mark a branch as `unmerged`. When `targets` is empty the
     /// branch is considered unmerged.
     pub fn branch_has_unmerged_commits(&self, branch: &str, targets: &[String]) -> Result<bool> {
         if targets.is_empty() {
@@ -2002,7 +2001,8 @@ pub struct Worktree {
     /// Whether this is the main worktree, which holds the repository: Git refuses to
     /// remove it, and a configured command must never receive its path.
     pub is_main: bool,
-    /// Whether the worktree is locked; locked worktrees are never removed.
+    /// Whether the worktree is locked. It is then never removed, unless the lock names a
+    /// process that is confirmed dead.
     pub is_locked: bool,
     /// Reason recorded with the lock, when one was given.
     pub lock_reason: Option<String>,

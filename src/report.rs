@@ -152,7 +152,7 @@ impl ReportError {
 /// Phase 1: fetch and prune.
 #[derive(Debug, Default, Serialize)]
 pub struct FetchPhase {
-    /// `--no-fetch` was used (or there was nothing to fetch).
+    /// `--no-fetch` was used. Having nothing to fetch leaves this `false`.
     pub skipped: bool,
     pub remotes: Vec<RemoteFetch>,
 }
@@ -166,7 +166,7 @@ pub struct RemoteFetch {
 /// Phase 2: fast-forwarding merge targets.
 #[derive(Debug, Default, Serialize)]
 pub struct PullPhase {
-    /// `--no-pull` was used (or no target had an upstream).
+    /// `--no-pull` was used. Having no target to pull leaves this `false`.
     pub skipped: bool,
     pub branches: Vec<PulledBranch>,
 }
