@@ -1942,7 +1942,9 @@ fn remove_worktree(
     }
     let target = user_command::Target {
         worktree: Some(&wt.path),
-        branch: wt.branch.as_deref(),
+        // An orphan records the name of a branch that no longer exists: a command must
+        // fall back to the path instead of looking that branch up.
+        branch: wt.branch.as_deref().filter(|_| !orphan),
         tip: expected_tip.map(|(_, tip)| tip),
         force,
     };
@@ -3969,6 +3971,27 @@ mod tests {
             assert_eq!(report.summary.errors, 0, "{:?}", report.errors);
             assert_eq!(report.summary.worktrees_removed, 0);
         }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_orphan_worktree_command_receives_the_path_but_no_branch() -> Result<()> {
+        let (dir, git, wt_path) = crate::test_helpers::init_repo_with_worktree()?;
+        crate::test_helpers::git_in(dir.path(), &["update-ref", "-d", "refs/heads/feature/wt"])?;
+        let log = tempfile::NamedTempFile::new()?;
+        let mut opts = opts_yes_skip_network();
+        opts.force = true;
+        opts.delete_worktree = Some(format!(
+            "printf '%s' \"${{GIT_WIPE_BRANCH-unset}}\" > '{}'; git worktree remove --force \"$GIT_WIPE_WORKTREE\"",
+            log.path().display()
+        ));
+
+        let report = run(&git, &default_config(), &Ui::new(), &opts)?;
+
+        assert_eq!(report.summary.errors, 0, "{:?}", report.errors);
+        assert!(!Path::new(&wt_path).exists());
+        assert_eq!(std::fs::read_to_string(log.path())?, "unset");
         Ok(())
     }
 
