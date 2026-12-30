@@ -11,6 +11,8 @@ use choisir::{
 use console::{Style, Term};
 use indicatif::{MultiProgress, ProgressBar, ProgressFinish, ProgressStyle};
 
+use crate::message::Message;
+
 /// Search branch names independently of display-only worktree paths.
 fn searchable_label<'a>(value: &'a str, label: &'a str) -> (&'a str, &'a str) {
     let branch = value.strip_prefix("branch:").unwrap_or(value);
@@ -315,6 +317,13 @@ impl Ui {
                 crate::message::terminal_error(err.as_ref())
             ));
             GitErrorKind::Other
+        }
+    }
+
+    /// Print the lines explaining the message above them, indented below it.
+    pub fn details(&self, lines: &[Message]) {
+        for line in lines {
+            self.write_line(&format!("  {}", line.terminal()));
         }
     }
 

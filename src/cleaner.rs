@@ -16,7 +16,7 @@ use crate::branches::{
 use crate::config::Config;
 use crate::duration::MinAge;
 use crate::forge::{ForgeSetting, ForgeSource, RemoteForges};
-use crate::git::{Git, Worktree};
+use crate::git::{Git, GitCommandError, GitErrorKind, Worktree};
 use crate::message::Message;
 use crate::parallel;
 use crate::pid;
@@ -43,6 +43,62 @@ fn fail(ui: &Ui, report: &mut Report, action: &str, target: &str, err: &anyhow::
 fn fail_path(ui: &Ui, report: &mut Report, action: &str, path: &Path, err: &anyhow::Error) {
     ui.report_failure(action, &tilde_path(path), err);
     report.push_error(action, &path_string(path), err);
+}
+
+/// [`fail`] for a target branch that could not be updated, with what the user
+/// needs to unblock it: the cause, the files involved and the worktree to fix.
+fn fail_pull(
+    git: &Git,
+    ui: &Ui,
+    report: &mut Report,
+    branch: &str,
+    upstream: &str,
+    worktree: Option<&Path>,
+    err: anyhow::Error,
+) {
+    let (kind, cause, mut details) = match err.downcast_ref::<GitCommandError>() {
+        Some(gerr) => (
+            gerr.kind,
+            gerr.short_cause().to_string(),
+            gerr.details().into_iter().map(Message::from).collect(),
+        ),
+        None => (GitErrorKind::Other, err.to_string(), Vec::new()),
+    };
+    // Commit history explains neither a network nor an authentication failure. A failed
+    // probe must not replace the pull error either, so it counts as "not diverged".
+    let diverged =
+        kind == GitErrorKind::Other && git.has_diverged_from_upstream(branch).unwrap_or(false);
+    let err = if diverged {
+        details = vec![
+            Message::new("Rebase ")
+                .value(branch)
+                .text(" onto ")
+                .value(upstream)
+                .text(" or merge ")
+                .value(upstream)
+                .text(" into it, then rerun git wipe."),
+            // Divergence may coexist with another failure: never hide what git said.
+            Message::new("Git reported: ").text(cause),
+        ];
+        Message::default()
+            .value(branch)
+            .text(" and ")
+            .value(upstream)
+            .text(" have diverged")
+            .context(err)
+    } else {
+        err
+    };
+
+    let mut plain: Vec<String> = details.iter().map(ToString::to_string).collect();
+    if let Some(path) = worktree {
+        // The branch may be checked out away from the current directory.
+        details.push(Message::new("Worktree: ").value(tilde_path(path)));
+        plain.push(format!("Worktree: {}", path_string(path)));
+    }
+    ui.report_failure("pull", branch, &err);
+    ui.details(&details);
+    report.push_detailed_error("pull", branch, &err, plain);
 }
 
 /// Emit a warning to both the user and the JSON report.
@@ -448,7 +504,7 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                                     false,
                                 );
                             }
-                            errors.push((branch.clone(), e));
+                            errors.push((branch, format!("{remote}/{upstream_branch}"), e));
                             ItemStatus::Failed
                         }
                     };
@@ -471,8 +527,9 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                     };
                     progress.finish(&completed);
                 }
-                for (branch, error) in errors {
-                    fail(ui, &mut report, "pull", &branch, &error);
+                for (branch, upstream, error) in errors {
+                    let worktree = wt_map.get(branch).map(PathBuf::as_path);
+                    fail_pull(git, ui, &mut report, branch, &upstream, worktree, error);
                 }
             }
         }

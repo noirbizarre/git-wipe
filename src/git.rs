@@ -163,13 +163,41 @@ pub struct GitCommandError {
 }
 
 impl GitCommandError {
-    /// First non-empty line of stderr, used as a short cause summary.
+    /// The stderr line that best summarizes the failure.
+    ///
+    /// A rejected ref wins over the first non-empty line: `git fetch` prints
+    /// the remote URL first, which says nothing about what went wrong.
     pub fn short_cause(&self) -> &str {
+        let mut lines = self.stderr.lines().map(str::trim).filter(|l| !l.is_empty());
+        self.rejected_ref()
+            .or_else(|| lines.next())
+            .unwrap_or_default()
+    }
+
+    /// The stderr lines following [`Self::short_cause`]: the blocking files and
+    /// git's own advice. Indented lines stay indented under the one they detail.
+    pub fn details(&self) -> Vec<String> {
+        // Around a rejected ref, git only prints the transfer summary.
+        if self.rejected_ref().is_some() {
+            return Vec::new();
+        }
+        self.stderr
+            .lines()
+            .map(str::trim_end)
+            .filter(|l| !l.is_empty())
+            .skip(1)
+            // The failure is already reported; this line would only repeat it.
+            .filter(|l| *l != "Aborting")
+            .map(|l| l.replace('\t', "  "))
+            .collect()
+    }
+
+    fn rejected_ref(&self) -> Option<&str> {
+        // Git translates the words inside the brackets, but never this marker.
         self.stderr
             .lines()
             .map(str::trim)
-            .find(|l| !l.is_empty())
-            .unwrap_or("")
+            .find(|l| l.starts_with("! ["))
     }
 }
 
@@ -660,7 +688,12 @@ impl Git {
         // An explicit source prevents pull from fetching ignored sibling refs.
         let source = format!("refs/heads/{upstream}");
         self.run(&[
+            // This hint precedes the actual error and would be reported in its place.
+            "-c",
+            "advice.diverging=false",
             "pull",
+            // Without it, fetch progress hides the error that follows on stderr.
+            "--quiet",
             "--ff-only",
             "--no-tags",
             "--recurse-submodules=no",
@@ -690,14 +723,55 @@ impl Git {
     ) -> Result<()> {
         // Fully qualified destinations avoid ambiguous refs and retain non-forcing FF checks.
         let refspec = format!("refs/heads/{remote_branch}:refs/heads/{local_branch}");
-        self.run(&[
+        // Never pass --quiet here: it also silences the reason a ref was rejected.
+        let Err(err) = self.run(&[
             "fetch",
             "--no-tags",
             "--recurse-submodules=no",
             remote,
             &refspec,
-        ])?;
-        Ok(())
+        ]) else {
+            return Ok(());
+        };
+        // Git also rejects the update when the branch only has unpushed commits, while
+        // `git pull` succeeds on it: there is nothing to retrieve. Only a rejection proves
+        // that the remote answered, so an unreachable remote is never reported as updated.
+        let rejected = err
+            .downcast_ref::<GitCommandError>()
+            .is_some_and(|gerr| gerr.rejected_ref().is_some());
+        // The rejection stays the reported error when the comparison itself fails.
+        if rejected && self.contains_upstream(local_branch).unwrap_or(false) {
+            return Ok(());
+        }
+        Err(err)
+    }
+
+    /// Whether `branch` and its upstream each have commits the other lacks.
+    ///
+    /// Compares commits rather than git's messages, which are translated and
+    /// differ between `git pull` and `git fetch`. `false` when the upstream has
+    /// no tracking ref to compare with.
+    pub fn has_diverged_from_upstream(&self, branch: &str) -> Result<bool> {
+        let Some(upstream) = self.tracking_ref(branch)? else {
+            return Ok(false);
+        };
+        let local = format!("refs/heads/{branch}");
+        Ok(!self.is_ancestor(&local, &upstream)? && !self.is_ancestor(&upstream, &local)?)
+    }
+
+    /// Whether `branch` already has every commit of its upstream.
+    fn contains_upstream(&self, branch: &str) -> Result<bool> {
+        match self.tracking_ref(branch)? {
+            Some(upstream) => self.is_ancestor(&upstream, &format!("refs/heads/{branch}")),
+            None => Ok(false),
+        }
+    }
+
+    /// Full name of the ref tracking the upstream of `branch`, if configured.
+    fn tracking_ref(&self, branch: &str) -> Result<Option<String>> {
+        let local = format!("refs/heads/{branch}");
+        let upstream = self.run(&["for-each-ref", "--format=%(upstream)", &local])?;
+        Ok((!upstream.is_empty()).then_some(upstream))
     }
 
     // ── Branch queries ───────────────────────────────────────────────
@@ -2445,6 +2519,38 @@ mod tests {
             err.short_cause(),
             "ssh: connect to host github.com port 22: No route to host"
         );
+    }
+
+    #[test]
+    fn a_rejected_fetch_reports_the_rejection_instead_of_the_remote_url() {
+        let err = GitCommandError {
+            program: "git".into(),
+            args: vec!["fetch".into()],
+            exit_code: Some(1),
+            stderr: "From github.com:org/repo\n ! [rejected] main -> main  (non-fast-forward)\n   \
+                     9e9dc71..b26b933 main -> origin/main\n"
+                .into(),
+            kind: GitErrorKind::Other,
+        };
+        assert_eq!(
+            err.short_cause(),
+            "! [rejected] main -> main  (non-fast-forward)"
+        );
+        assert!(err.details().is_empty());
+    }
+
+    #[test]
+    fn error_details_keep_the_blocking_files_and_the_advice() {
+        let err = GitCommandError {
+            program: "git".into(),
+            args: vec!["pull".into()],
+            exit_code: Some(1),
+            stderr: "error: would be overwritten by merge:\n\tsrc/a.rs\nPlease commit.\nAborting\n"
+                .into(),
+            kind: GitErrorKind::Other,
+        };
+        assert_eq!(err.short_cause(), "error: would be overwritten by merge:");
+        assert_eq!(err.details(), ["  src/a.rs", "Please commit."]);
     }
 
     #[test]
