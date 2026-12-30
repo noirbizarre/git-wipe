@@ -1256,13 +1256,7 @@ impl Git {
             // --no-deref alone can delete a symbolic ref with a matching resolved OID.
             // Once prepared, Git holds the ref lock, so this type check cannot race a Git writer.
             self.check_branch_tip(branch, expected)?;
-            if self.branch_reserved_by_worktree(branch)? {
-                return Err(UnsafeBranchDeletion {
-                    branch: branch.into(),
-                    reason: "it is checked out or reserved by an active operation in a registered worktree",
-                }
-                .into());
-            }
+            self.check_branch_not_checked_out(branch)?;
             // Git removes the reflog in the same operation as the conditional ref deletion.
             writeln!(input, "commit")?;
             input.flush()?;
@@ -1280,6 +1274,18 @@ impl Git {
             return Err(command_error("git", &args, &completed).into());
         }
         result
+    }
+
+    /// Refuse a branch that a worktree still uses, as `git branch -d` does.
+    pub fn check_branch_not_checked_out(&self, branch: &str) -> Result<()> {
+        if self.branch_reserved_by_worktree(branch)? {
+            return Err(UnsafeBranchDeletion {
+                branch: branch.into(),
+                reason: "it is checked out or reserved by an active operation in a registered worktree",
+            }
+            .into());
+        }
+        Ok(())
     }
 
     /// Mirror Git's branch.c::prepare_checked_out_branches operation reservations.

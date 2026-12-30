@@ -895,7 +895,10 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
             // so it stays here), then probe them concurrently.
             let to_scan: Vec<(&String, &Worktree)> = candidates
                 .iter()
-                .filter(|branch| selected.contains(&format!("branch:{branch}")))
+                // Without worktree removal there is nothing to authorize.
+                .filter(|branch| {
+                    !opts.no_worktrees && selected.contains(&format!("branch:{branch}"))
+                })
                 .filter_map(|branch| wt_map.get(branch).map(|wt| (branch, wt)))
                 .filter(|(_, wt)| worktree_guard(wt, &young, &small, &busy).is_none())
                 .collect();
@@ -1097,6 +1100,9 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                                 }
                                 Err(e) => {
                                     fail_path(ui, &mut report, "remove", &wt.path, &e);
+                                    // The branch may still be checked out: deleting it now would
+                                    // orphan the worktree, or report the same failure twice.
+                                    skip_set.insert(branch.clone());
                                     ItemStatus::Failed
                                 }
                             };
@@ -1244,6 +1250,22 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                     ui.summary(wt_removed, "worktree", "worktrees", "removed");
                     if freed_bytes > 0 {
                         ui.freed(freed_bytes);
+                    }
+                }
+            }
+
+            // `--no-worktrees` keeps every worktree, and so the branches checked out in them.
+            if opts.no_worktrees {
+                for branch in &candidates {
+                    if let Some(wt) = wt_map.get(branch)
+                        && selected.contains(&format!("branch:{branch}"))
+                    {
+                        skip_set.insert(branch.clone());
+                        ui.muted(&format!(
+                            "  Skipping branch {}: it is checked out in {}, which --no-worktrees keeps.",
+                            console::style(branch).for_stderr().cyan(),
+                            console::style(tilde_path(&wt.path)).for_stderr().cyan()
+                        ));
                     }
                 }
             }
@@ -1835,8 +1857,9 @@ fn delete_branch(
         ..Default::default()
     };
     // The tip check comes first so that a hook never runs for a branch that is
-    // about to be left alone because it moved since analysis.
+    // about to be left alone because it moved since analysis or is still in use.
     git.check_branch_tip(branch, tip)?;
+    git.check_branch_not_checked_out(branch)?;
     run_before_hook(
         git,
         "beforeDeleteBranch",
@@ -1844,8 +1867,10 @@ fn delete_branch(
         target,
     )?;
     if let Some(command) = command {
-        // A before-hook may have moved the branch; the command has no atomic check.
+        // A before-hook may have moved the branch or checked it out; the command has
+        // no atomic check and `git update-ref -d` accepts a checked-out branch.
         git.check_branch_tip(branch, tip)?;
+        git.check_branch_not_checked_out(branch)?;
         user_command::run(
             command,
             Some(&git.main_worktree()?),
@@ -3995,11 +4020,62 @@ mod tests {
 
         let report = run(&git, &default_config(), &Ui::new(), &opts)?;
 
-        assert!(report.summary.errors >= 1);
+        // One failure is reported once: the branch deletion is not even attempted.
+        assert_eq!(report.summary.errors, 1, "{:?}", report.errors);
         assert_eq!(report.summary.worktrees_removed, 0);
         assert!(Path::new(&wt_path).exists());
-        // Git refuses to delete a branch that is still checked out, so it stays too.
         assert!(git.branch_exists("feature/wt")?);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_branch_command_never_deletes_a_branch_whose_worktree_was_kept() -> Result<()> {
+        for (removal, no_worktrees, dry_run, errors) in [
+            ("exit 1", false, false, 1),
+            ("true", true, false, 0),
+            ("true", true, true, 0),
+        ] {
+            let (_dir, git, wt_path) = crate::test_helpers::init_repo_with_worktree()?;
+            let mut opts = opts_yes_skip_network();
+            opts.no_worktrees = no_worktrees;
+            opts.dry_run = dry_run;
+            opts.delete_worktree = Some(removal.to_string());
+            // Unlike `git branch -d`, this command accepts a checked-out branch.
+            opts.delete_branch =
+                Some("git update-ref -d \"refs/heads/$GIT_WIPE_BRANCH\"".to_string());
+
+            let report = run(&git, &default_config(), &Ui::new(), &opts)?;
+
+            assert_eq!(report.summary.errors, errors, "{:?}", report.errors);
+            assert!(Path::new(&wt_path).exists());
+            assert!(git.branch_exists("feature/wt")?);
+            let entry = report
+                .local
+                .branches
+                .iter()
+                .find(|b| b.branch == "feature/wt")
+                .expect("the kept branch should still be reported");
+            assert_eq!(entry.status, ItemStatus::Skipped);
+        }
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_branch_checked_out_by_a_before_hook_is_not_deleted_by_the_command() -> Result<()> {
+        let (dir, git) = crate::test_helpers::init_repo_with_branches()?;
+        let linked = dir.path().join("late-checkout");
+        let mut opts = opts_yes_skip_network();
+        opts.hooks.before_delete_branch = Some(format!(
+            "git worktree add '{}' \"$GIT_WIPE_BRANCH\"",
+            linked.display()
+        ));
+        opts.delete_branch = Some("git update-ref -d \"refs/heads/$GIT_WIPE_BRANCH\"".to_string());
+
+        run(&git, &default_config(), &Ui::new(), &opts)?;
+
+        assert!(git.branch_exists("feature/done")?);
         Ok(())
     }
 

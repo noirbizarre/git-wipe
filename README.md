@@ -878,7 +878,7 @@ Cleanup runs in four steps:
 
 3. **Clean local branches and worktrees.** Find cleanup candidates and let you choose what to remove.
    Worktrees are removed before their branches. Skip local cleanup with `--remote-only`,
-   or worktree removal with `--no-worktrees`.
+   or worktree removal with `--no-worktrees`, which also keeps the branches checked out in those worktrees.
 
 4. **Clean remote branches.** Offer remote candidates for deletion using `--force-with-lease`.
    Skip with `--local-only` or your [remote deletion preference](#remote-deletion-preferences).
