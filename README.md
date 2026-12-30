@@ -931,6 +931,7 @@ does not justify deleting a branch on the remote.
   `--force` preselects them interactively; `--yes --force` removes them without prompting.
   `--yes` alone (including via `--json`) skips them and preserves their branches.
   [Ignored lock-file and session-marker changes](#dependency-lock-files-and-session-markers) do not count as dirty.
+  A worktree whose status cannot be read does.
 - **Main worktree:** never removed, whatever the options, because it holds the repository. The branch checked out in it
   is kept too, even when git-wipe runs from a linked worktree.
 - **Busy or locked worktrees:** skipped along with their branches. `--force` bypasses Busy protection, not locks.
