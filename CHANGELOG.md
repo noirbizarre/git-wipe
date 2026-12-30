@@ -19,6 +19,59 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 > `wipe.deleteWorktree` replaces the removed `worktrunk` entry.
 > Run `git wipe config list` to review the result before cleanup.
 
+## [0.11.0](https://github.com/noirbizarre/git-wipe/compare/0.10.1..0.11.0) - 2026-12-30
+
+### 🐛 Bug Fixes
+
+- **branch** Keep a branch whose worktree was not removed - ([c5776b1](https://github.com/noirbizarre/git-wipe/commit/c5776b181d48de281a4904e1f4cef9b6874802d7))
+- **ci** Check the MSRV with the declared toolchain - ([6085dc6](https://github.com/noirbizarre/git-wipe/commit/6085dc63a25fe4480fafd24fe1005a5f82ff9721))
+- **commands** Leave GIT_WIPE_BRANCH unset for orphan worktrees - ([bf2a757](https://github.com/noirbizarre/git-wipe/commit/bf2a75738be5b709c7131d1158782cf4cb1cad04))
+- **config** Name the invalid pattern setting and unknown remotes - ([9c0ffc7](https://github.com/noirbizarre/git-wipe/commit/9c0ffc7c92995d99e46ef8e6c414e0e041a9252f))
+- **config** Accept wipe.worktrunk without a value - ([f7782cd](https://github.com/noirbizarre/git-wipe/commit/f7782cd2919419fc5d8f781edc665980b727eff7))
+- **errors** Show why a hook failed - ([2c2cbb4](https://github.com/noirbizarre/git-wipe/commit/2c2cbb4a203a91e3686689f9c9be9222f0aae4d8))
+- **forge** Detect merged stacked pull requests rebased by GitHub ([#158](https://github.com/noirbizarre/git-wipe/issues/158)) - ([e495723](https://github.com/noirbizarre/git-wipe/commit/e49572380fc833dcb8d55d7000e27fa52bdfbb81))
+- **git** Report why Git refuses a repository - ([f429bae](https://github.com/noirbizarre/git-wipe/commit/f429bae2d23a791efad93fd03eaa779da8a04811))
+- **json** Report deprecated settings as warnings - ([82ad869](https://github.com/noirbizarre/git-wipe/commit/82ad86954d8fea42c9ad7de6ede1c5414284a878))
+- **json** Use absolute paths and one-line causes in warnings - ([5efdeac](https://github.com/noirbizarre/git-wipe/commit/5efdeac40bb2da24e86ed5f31f8cfc53adf59618))
+- **messages** Name every accepted token and the full key that was set - ([cad8d4b](https://github.com/noirbizarre/git-wipe/commit/cad8d4b8b5b120a6c4b9fc0771875ad7dfa0ce67))
+- **remote** Delete a remote branch only at its analyzed commit - ([b4b31d9](https://github.com/noirbizarre/git-wipe/commit/b4b31d901130c7ffba2868e5a42757bcfc6cb1bc))
+- **setup** Say when remote deletion stays allowed without remotes - ([b275bf0](https://github.com/noirbizarre/git-wipe/commit/b275bf0f39061cfa059a7c01d6a07cc2296f8086))
+- **ui** Color stderr messages according to stderr - ([1aa8358](https://github.com/noirbizarre/git-wipe/commit/1aa8358823231eb3473fdc2985396991a386aee7))
+- **worktree** Treat a worktree whose status is unreadable as dirty - ([6417e0a](https://github.com/noirbizarre/git-wipe/commit/6417e0acfb344c90a486f279fd1266ec9e8b7d03))
+- **worktree** Explain why a dirty orphan worktree is skipped - ([6988bb2](https://github.com/noirbizarre/git-wipe/commit/6988bb202e2a514941c2ff65a257d52b81e4c5ce))
+- **worktree** Never offer the main worktree for removal - ([891b295](https://github.com/noirbizarre/git-wipe/commit/891b2951ffa791d42c110b0cba142c486ce8c3a0))
+
+### 🔨 Refactor
+
+- **config**  🚨 **breaking** Remove the deprecated wipe.worktrunk setting ([#161](https://github.com/noirbizarre/git-wipe/issues/161)) - ([9496955](https://github.com/noirbizarre/git-wipe/commit/94969550158d421d297eba088ed4605e129160c3))
+
+### 📚 Documentation
+
+- **agents** Correct the typed error guidance - ([c927e9f](https://github.com/noirbizarre/git-wipe/commit/c927e9f71a2807bfdad50d8959311c2c27b68fc3))
+- **agents** Describe both steps of a template update - ([c16e1f1](https://github.com/noirbizarre/git-wipe/commit/c16e1f17efbfca4b058148e8ff2556f11cfbe72e))
+- **cargo** Stop saying that no release archive is uploaded - ([2e5df75](https://github.com/noirbizarre/git-wipe/commit/2e5df7515cb728188043b40d333f21bc12a41386))
+- **cli** Complete the help of --delete-gone and status --merged - ([00bbe17](https://github.com/noirbizarre/git-wipe/commit/00bbe17cf34e6775ea36e0f82d3e22fea7cdd32c))
+- **comments** Correct comments that describe earlier behavior - ([4059ac1](https://github.com/noirbizarre/git-wipe/commit/4059ac1f4e3556ef08734a374536c345cf34cdd6))
+- **json** Document the nested entries and the configuration listing - ([95d775f](https://github.com/noirbizarre/git-wipe/commit/95d775f8edc5718e73db15466ce9931e168df4e6))
+- **json** List the outcomes possible after clearing a stale lock - ([56a8db8](https://github.com/noirbizarre/git-wipe/commit/56a8db89fe38030dead62c9ecf6fa0cbe7326abd))
+- **mise** Stop describing mise ci as everything CI runs - ([4182887](https://github.com/noirbizarre/git-wipe/commit/418288751d32be76bd0e306df105984ac5b8eeef))
+- **readme** Say that an unreadable worktree counts as dirty - ([373a9de](https://github.com/noirbizarre/git-wipe/commit/373a9de8151853aaacdb1cd27464cd2cc21328cb))
+- **readme** List every case that sets GIT_WIPE_FORCE - ([684a120](https://github.com/noirbizarre/git-wipe/commit/684a120b7aae1d1cf0f6cd2ae3f3515531c32022))
+- **readme** Say that a diverged target branch is reported as an error - ([2c84f37](https://github.com/noirbizarre/git-wipe/commit/2c84f379dcefa0aec9de63ec754112af8b3f6d9f))
+- **readme** Say that gh-ship makes the release public - ([c1720c2](https://github.com/noirbizarre/git-wipe/commit/c1720c26bc587068d843081f3f7fdd9b06f40bc5))
+- **readme** Describe what mise run cover does - ([59f47ef](https://github.com/noirbizarre/git-wipe/commit/59f47efc465f668cc85b3726236569ecbf1ba7a1))
+- **readme** Sort the status examples oldest first - ([283dbe6](https://github.com/noirbizarre/git-wipe/commit/283dbe6e2435fd4d95bda81fe789da2f460d14ef))
+- **readme** Align the descriptions of when first-run setup is skipped - ([7d6e1d2](https://github.com/noirbizarre/git-wipe/commit/7d6e1d2bdd0a48db067135effb551fa4bac6d83f))
+- **size** Say that wipe.minSize also measures worktrees - ([e7c238d](https://github.com/noirbizarre/git-wipe/commit/e7c238d4b098cf2c6674a8f3b8d44aeb308d5617))
+
+### 🧪 Tests
+
+- Name tests after the behavior they check - ([aaa158b](https://github.com/noirbizarre/git-wipe/commit/aaa158b2f30d1298a3742eaa6f578f3dc38a2a2c))
+
+### Tpl
+
+- Render rust at main - ([ab457b2](https://github.com/noirbizarre/git-wipe/commit/ab457b22049f479f62a903845b65e2abb6863684))
+
 ## [0.10.1](https://github.com/noirbizarre/git-wipe/compare/0.10.0..0.10.1) - 2026-12-30
 
 ### 🐛 Bug Fixes
