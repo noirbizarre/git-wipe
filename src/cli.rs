@@ -351,10 +351,9 @@ pub enum ConfigAction {
 List keys: protected, ignore, remote, forgerepo.
 Other keys: deleteWorktree, deleteBranch, beforeDeleteWorktree,
 afterDeleteWorktree, beforeDeleteBranch, afterDeleteBranch, noRemote,
-ignoreLocks, checkBusy, effort, minAge, minSize, jobs, forge. Key names are not case-sensitive. The
-deprecated worktrunk key is still accepted. Remote edits do not enable deletion;
-set noRemote false explicitly. deleteWorktree, deleteBranch and the
-before/after hooks hold shell commands; see the README for the GIT_WIPE_*
+ignoreLocks, checkBusy, effort, minAge, minSize, jobs, forge.
+Key names are not case-sensitive. Remote edits do not enable deletion; set
+noRemote false explicitly. deleteWorktree, deleteBranch and the before/after hooks hold shell commands; see the README for the GIT_WIPE_*
 variables they receive.")]
     Set {
         /// Configuration key (e.g. effort, wipe.effort, branch.main.wipe-protected)

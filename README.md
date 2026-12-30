@@ -472,7 +472,6 @@ The stored configuration looks like:
 | `afterDeleteWorktree` | shell command | Command that runs after each worktree is removed. A failure prints a warning |
 | `beforeDeleteBranch` | shell command | Command that runs before each local branch is deleted. A failure skips that branch |
 | `afterDeleteBranch` | shell command | Command that runs after each local branch is deleted. A failure prints a warning |
-| `worktrunk` | bool | Deprecated; replaced by `deleteWorktree` (see [Migrating from `wipe.worktrunk`](#migrating-from-wipeworktrunk)) |
 | `ignoreLocks` | bool | Ignore dependency lock-file changes when classifying dirtiness. Defaults to `true`; `--no-ignore-locks` disables it for cleanup and `status` |
 | `checkBusy` | bool | Protect worktrees used by live processes and show `busy` in `status`. Defaults to `true`; `--check-busy` / `--no-check-busy` override it |
 | `effort` | `1`-`3` | How thorough merge detection should be. Defaults to `2`; `--effort` overrides it |
@@ -582,19 +581,6 @@ git wipe config set deleteWorktree ./scripts/remove-worktree
 
 A task runner works the same way, as long as the task accepts the worktree path (`GIT_WIPE_WORKTREE`) for worktrees
 without a branch, forces the removal when `GIT_WIPE_FORCE` is set, and keeps the branch.
-
-#### Migrating from `wipe.worktrunk`
-
-`wipe.worktrunk` is deprecated. git-wipe no longer detects a `[worktrunk]` section, no longer asks whether to use
-worktrunk, and no longer accepts `--worktrunk` or `--no-worktrunk`.
-
-- `wipe.worktrunk = true` still works for now. git-wipe runs the worktrunk recipe above as the removal command and prints
-  a warning that names it.
-- `wipe.worktrunk = false` has no effect and prints a warning. Unset it with `git wipe config unset worktrunk`.
-- `wipe.deleteWorktree`, when set, takes precedence; `wipe.worktrunk` is then ignored with a warning.
-- `git wipe setup` offers to replace `wipe.worktrunk = true` with the equivalent `wipe.deleteWorktree` command,
-  and drops `wipe.worktrunk = false`. A value inherited from global configuration is not removed: unset it with
-  `git wipe config unset --global worktrunk`.
 
 ### Dependency lock files and session markers
 
@@ -859,9 +845,7 @@ for remote deletion:
 3. Asks for branch patterns to ignore entirely (e.g. `wip/*`)
 4. Lists available remotes and asks which remote repositories to delete branches from; selecting none disables
    remote deletion while keeping fetching and local cleanup
-5. If the deprecated `wipe.worktrunk = true` is set, offers to replace it with a `wipe.deleteWorktree` command
-   (see [Migrating from `wipe.worktrunk`](#migrating-from-wipeworktrunk)); otherwise asks nothing about worktree removal
-6. If a remote points at a known forge (GitHub, GitLab, Gitea or Forgejo, recognised from its URL alone, with no
+5. If a remote points at a known forge (GitHub, GitLab, Gitea or Forgejo, recognised from its URL alone, with no
    network access), asks whether to enable [forge detection](#forge-detection). With remotes on different forges,
    the question lists each detected forge provider once, without remote names. Declining, or having no recognisable
    forge, keeps the offline
