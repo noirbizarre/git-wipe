@@ -62,8 +62,8 @@ carry the two things the user does not already know: what specifically failed,
 and what to do about it. Build user-facing text with `Message` so that values
 such as branch names and paths are highlighted in the terminal. Where a caller
 has to react to the kind of failure (`GitCommandError`, `ForgeError`), define a
-typed error with `thiserror`. `main.rs` renders the error chain in
-`report_error`.
+typed error, with `thiserror` unless its message needs its own rendering code.
+`main.rs` renders the error chain in `report_error`.
 
 **Test names are sentences.** `an_unchanged_input_produces_no_output`, not
 `test_run_2`. The name should say what would be broken if it failed.
