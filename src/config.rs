@@ -337,9 +337,7 @@ impl Config {
             .with_context(|| format!("invalid {SECTION}.checkbusy in git config"))?;
 
         let worktrunk = git
-            .config_get_scoped(&format!("{SECTION}.worktrunk"), scope)?
-            .map(|v| parse_bool(&v))
-            .transpose()
+            .config_get_bool_scoped(&format!("{SECTION}.worktrunk"), scope)
             .with_context(|| format!("invalid {SECTION}.worktrunk in git config"))?;
 
         let delete_worktree = git.config_get_scoped(&format!("{SECTION}.deleteworktree"), scope)?;

@@ -5160,3 +5160,20 @@ fn a_failing_before_hook_shows_its_output_in_the_terminal() {
         .stderr(predicate::str::contains("exited with status 3"))
         .stderr(predicate::str::contains("refused by policy"));
 }
+
+#[test]
+fn a_worktrunk_setting_without_a_value_means_true_like_other_booleans() {
+    let dir = init_repo();
+    configure(&dir);
+    let config = dir.path().join(".git/config");
+    let mut content = std::fs::read_to_string(&config).unwrap();
+    content.push_str("[wipe]\n\tworktrunk\n");
+    std::fs::write(&config, content).unwrap();
+    Command::cargo_bin("git-wipe")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["--dry-run", "--yes", "--local-only", "--no-fetch"])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("wipe.worktrunk is deprecated"));
+}
