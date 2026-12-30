@@ -201,7 +201,8 @@ pub struct AnalysisArgs {
     /// GitLab, Gitea and Forgejo). Pass `--forge=<KIND>` (github, gitlab,
     /// gitea or forgejo) for a self-hosted instance whose host name does not
     /// give it away. A branch only qualifies if the request ended exactly at
-    /// the branch tip.
+    /// the branch tip or, on GitHub, if a merged request was force-pushed away
+    /// from that tip, as happens to stacked pull requests.
     ///
     /// This sends branch names to the forge. Tokens come from the environment,
     /// never from git config: GITHUB_TOKEN or GH_TOKEN (GH_ENTERPRISE_TOKEN

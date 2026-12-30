@@ -249,6 +249,82 @@ fn a_pull_request_merged_at_another_commit_is_not_trusted() {
     assert_eq!(run.reason(AMENDED), None);
 }
 
+/// GitHub reporting [`AMENDED`] finished as `state` at a head that a force push
+/// put in place of `replaced`, as when a lower pull request of a stack merges.
+fn github_rebased(state: &'static str, replaced: String) -> impl Fn(&Recorded) -> (u16, String) {
+    move |request| {
+        let body: Value = serde_json::from_str(&request.body).unwrap();
+        // The events are only served when asked for, as GitHub does.
+        assert!(
+            body["query"]
+                .as_str()
+                .unwrap()
+                .contains("HEAD_REF_FORCE_PUSHED_EVENT")
+        );
+        let mut repository = serde_json::Map::new();
+        let mut i = 0;
+        while let Some(branch) = body["variables"].get(format!("b{i}")) {
+            for (alias, filter) in [("m", "MERGED"), ("c", "CLOSED")] {
+                let nodes = if branch == AMENDED && state == filter {
+                    json!([{
+                        "headRefOid": "rebased-by-github",
+                        "state": state,
+                        "timelineItems": { "nodes": [{ "beforeCommit": { "oid": replaced } }] },
+                    }])
+                } else {
+                    json!([])
+                };
+                repository.insert(format!("{alias}{i}"), json!({ "nodes": nodes }));
+            }
+            i += 1;
+        }
+        (
+            200,
+            json!({ "data": { "repository": repository } }).to_string(),
+        )
+    }
+}
+
+#[test]
+fn a_stacked_branch_rebased_by_github_before_its_merge_is_pr_merged() {
+    let dir = repo("https://github.com/o/r.git");
+    let forge = FakeForge::start(github_rebased("MERGED", tip(dir.path(), AMENDED)));
+
+    let run = wipe(dir.path(), &forge.url, TOKEN, &["--forge"]);
+
+    assert!(run.success, "{}", run.stderr);
+    assert_eq!(run.reason(AMENDED).as_deref(), Some("pr-merged"));
+}
+
+#[test]
+fn unpushed_work_on_a_branch_rebased_by_github_is_kept() {
+    let dir = repo("https://github.com/o/r.git");
+    let p = dir.path();
+    let published = tip(p, AMENDED);
+    git(p, &["checkout", AMENDED]);
+    std::fs::write(p.join("unpushed.txt"), "never pushed\n").unwrap();
+    git(p, &["add", "."]);
+    git(p, &["commit", "-m", "unpushed work"]);
+    git(p, &["checkout", "main"]);
+    let forge = FakeForge::start(github_rebased("MERGED", published));
+
+    let run = wipe(p, &forge.url, TOKEN, &["--forge"]);
+
+    assert!(run.success, "{}", run.stderr);
+    assert_eq!(run.reason(AMENDED), None);
+}
+
+#[test]
+fn a_closed_request_does_not_vouch_for_a_replaced_head() {
+    let dir = repo("https://github.com/o/r.git");
+    let forge = FakeForge::start(github_rebased("CLOSED", tip(dir.path(), AMENDED)));
+
+    let run = wipe(dir.path(), &forge.url, TOKEN, &["--forge"]);
+
+    assert!(run.success, "{}", run.stderr);
+    assert_eq!(run.reason(AMENDED), None);
+}
+
 #[test]
 fn closed_requests_at_the_tip_qualify_locally_remotely_and_in_status() {
     let dir = repo("https://github.com/o/r.git");
