@@ -627,7 +627,8 @@ The setting is a boolean; it does not customize the built-in filename list.
 
 Remote selection authorizes deleting branches **on the remote repositories**, not just local remote-tracking refs.
 Selecting no remotes during setup stores `wipe.noRemote=true`, so remote deletion is never proposed.
-Setup without any available remotes also disables remote deletion, including for remotes added later.
+First-run setup without any available remotes also disables remote deletion, including for remotes added later.
+Re-running setup without remotes keeps the existing setting, and says so when it still allows remote deletion.
 
 ```sh
 # Disable remote deletion globally

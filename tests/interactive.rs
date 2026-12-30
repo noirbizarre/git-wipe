@@ -1247,6 +1247,35 @@ fn setup_without_available_remotes_keeps_deletion_disabled_when_a_remote_is_adde
 }
 
 #[test]
+fn rerunning_setup_without_remotes_says_when_remote_deletion_stays_allowed() {
+    for (disabled, message) in [
+        (
+            false,
+            "still allow deleting branches on remotes added later",
+        ),
+        (true, "Remote deletion will remain disabled"),
+    ] {
+        let dir = init_repo();
+        configure(&dir);
+        git(&dir, &["config", "wipe.noRemote", &disabled.to_string()]);
+        let mut session = Session::start(&dir, &["setup", "--no-color"]);
+        session.expect("Which branches should be protected from deletion?");
+        session.send(b"\r");
+        session.expect("Additional patterns to protect");
+        session.send(b"\r");
+        session.expect("Branch patterns to ignore entirely");
+        session.send(b"\r");
+        session.expect(message);
+        session.expect("Configuration saved");
+        session.finish(true);
+        assert_eq!(
+            git(&dir, &["config", "--get", "wipe.noRemote"]).trim(),
+            disabled.to_string()
+        );
+    }
+}
+
+#[test]
 fn setup_preserves_editable_defaults_and_accepts_empty_patterns() {
     for forge_default in ["false", "true"] {
         let dir = init_repo();

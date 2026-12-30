@@ -659,8 +659,15 @@ impl Config {
             .as_ref()
             .filter(|c| configured || c.remotes.is_some() || c.no_remote.is_some());
         let (remotes, no_remote) = if available_remotes.is_empty() {
-            ui.muted("No remotes configured. Remote deletion will remain disabled until enabled explicitly.");
-            remote_policy.map_or((None, Some(true)), |c| (c.remotes.clone(), c.no_remote))
+            let (remotes, no_remote) =
+                remote_policy.map_or((None, Some(true)), |c| (c.remotes.clone(), c.no_remote));
+            // Settings kept from an earlier setup may allow deletion: never claim otherwise.
+            ui.muted(if no_remote == Some(true) {
+                "No remotes configured. Remote deletion will remain disabled until enabled explicitly."
+            } else {
+                "No remotes configured. Your settings still allow deleting branches on remotes added later; set wipe.noRemote to true to disable it."
+            });
+            (remotes, no_remote)
         } else {
             let defaults = remote_defaults(&available_remotes, remote_policy);
             ui.muted("Selected remotes allow deleting branches on the remote repositories, not just local remote-tracking refs. Select none to disable remote deletion; fetching and local cleanup still run.");
