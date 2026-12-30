@@ -1004,8 +1004,8 @@ the lifecycle:
    the `release/next` branch, carrying the `Cargo.toml` bump and the changelog;
 2. review the changelog and merge that PR;
 3. `gh ship run` tags the merge commit as `X.Y.Z` and drafts the release, and the
-   Publish Release workflow attaches the cross-compiled binaries, publishes the
-   crate to crates.io, and only then makes the release public.
+   Publish Release workflow attaches the cross-compiled binaries and publishes the
+   crate to crates.io. gh-ship then makes the release public.
 
 Maintainers do not tag by hand. `gh ship validate` runs in CI, so a workflow
 that stops satisfying the contract fails on a pull request rather than
