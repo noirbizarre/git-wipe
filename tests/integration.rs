@@ -5177,3 +5177,24 @@ fn a_worktrunk_setting_without_a_value_means_true_like_other_booleans() {
         .success()
         .stderr(predicate::str::contains("wipe.worktrunk is deprecated"));
 }
+
+#[test]
+fn the_json_report_carries_configuration_deprecation_warnings() {
+    let dir = init_repo();
+    configure(&dir);
+    let output = StdCommand::new(assert_cmd::cargo::cargo_bin!("git-wipe"))
+        .current_dir(dir.path())
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", "wipe.worktrunk")
+        .env("GIT_CONFIG_VALUE_0", "false")
+        .args(["--json", "--dry-run", "--local-only", "--no-fetch"])
+        .output()
+        .unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        report["warnings"][0]
+            .as_str()
+            .is_some_and(|w| w.contains("wipe.worktrunk is deprecated")),
+        "{report}"
+    );
+}

@@ -149,6 +149,8 @@ pub struct CleanerOptions {
     pub delete_gone: bool,
     /// Shell command replacing `git worktree remove`; `None` uses Git.
     pub delete_worktree: Option<String>,
+    /// A problem found while resolving the settings, reported with the run's own warnings.
+    pub config_warning: Option<Message>,
     /// Shell command replacing the checked local branch deletion; `None` uses Git.
     pub delete_branch: Option<String>,
     /// Hooks run around each deletion; `None` runs nothing.
@@ -282,6 +284,9 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
     git.worktree_list()?;
     let mut report = Report::new(opts.dry_run, opts.effort, opts.min_age, opts.jobs.max(1));
     report.forge = opts.forge;
+    if let Some(warning) = &opts.config_warning {
+        warn(ui, &mut report, warning);
+    }
 
     // Read protection and ignore rules once; every detection pass shares them.
     let filter = Filter::load(git, config)?;
@@ -2059,6 +2064,7 @@ mod tests {
             no_worktrees: false,
             delete_gone: false,
             delete_worktree: None,
+            config_warning: None,
             delete_branch: None,
             hooks: Hooks::default(),
             effort: Effort::Standard,
@@ -2194,6 +2200,7 @@ mod tests {
             no_worktrees: true,
             delete_gone: false,
             delete_worktree: None,
+            config_warning: None,
             delete_branch: None,
             hooks: Hooks::default(),
             effort: Effort::Standard,
