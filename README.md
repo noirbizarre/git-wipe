@@ -495,7 +495,7 @@ variables, not as a template, so quoting stays under your control:
 | `GIT_WIPE_WORKTREE` | `deleteWorktree` | Path of the worktree to remove |
 | `GIT_WIPE_BRANCH` | The worktree has a branch, and always for `deleteBranch` | Branch name. Unset for a detached or orphan worktree |
 | `GIT_WIPE_TIP` | The branch is known | Commit the branch pointed at when git-wipe judged it safe to delete |
-| `GIT_WIPE_FORCE` | git-wipe decided the removal must be forced | `1`. Set for a worktree that holds changes you chose to force-remove, and for an orphan worktree |
+| `GIT_WIPE_FORCE` | git-wipe decided the removal must be forced | `1`. Set for a worktree that holds changes you chose to force-remove, for a worktree whose only changes are [ignored ones](#dependency-lock-files-and-session-markers), and for an orphan worktree |
 
 A command that fails (any exit status other than 0) is reported as a failed removal or deletion, and the worktree
 and branch are left as they are. A command that exits with status 0 is also reported as failed when the worktree
