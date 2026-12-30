@@ -65,11 +65,13 @@ fn main() -> ExitCode {
     match if global_config {
         Ok(true)
     } else {
-        git.is_inside_work_tree()
+        git.is_inside_repository()
     } {
         Ok(true) => {}
         Ok(false) => {
-            let err = anyhow::anyhow!("Not a git repository (or any of the parent directories).");
+            let err = anyhow::anyhow!(
+                "Not a git repository (or any of the parent directories). Run git wipe from inside a repository."
+            );
             if cli.json {
                 emit_fatal_json(&cli, &git, &err);
             } else {

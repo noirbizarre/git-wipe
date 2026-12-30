@@ -591,15 +591,32 @@ impl Git {
 
     // ── Repository info ──────────────────────────────────────────────
 
-    /// Check whether the current working directory is inside a git work tree.
+    /// Check whether the current working directory is inside a git repository.
     ///
-    /// Returns `Ok(true)` when inside a repository, `Ok(false)` otherwise.
-    /// This intentionally swallows stderr so callers can show a friendly
-    /// error message instead of raw git output.
-    pub fn is_inside_work_tree(&self) -> Result<bool> {
-        let output = self.spawn(&["rev-parse", "--is-inside-work-tree"])?;
-
-        Ok(output.status.success())
+    /// Only "not a git repository" answers `Ok(false)`. Any other refusal, such as a
+    /// repository owned by another user, is an error that carries Git's own advice.
+    pub fn is_inside_repository(&self) -> Result<bool> {
+        let args = ["rev-parse", "--git-dir"];
+        if self.verbose {
+            eprintln!("  $ git {}", args.join(" "));
+        }
+        let mut command = Command::new("git");
+        // The message is the only way to tell the failures apart, and Git translates it.
+        command.args(args).env("LC_ALL", "C").env_remove("LANGUAGE");
+        if let Some(dir) = &self.workdir {
+            command.current_dir(dir);
+        }
+        let output = command
+            .output()
+            .context("failed to execute: git rev-parse --git-dir")?;
+        if output.status.success() {
+            return Ok(true);
+        }
+        // A dangling `.git` file says "not a git repository: <path>" and must stay an error.
+        if String::from_utf8_lossy(&output.stderr).contains("not a git repository (or any") {
+            return Ok(false);
+        }
+        Err(command_error("git", &args, &output).into())
     }
 
     /// Return the current branch name.
@@ -2407,15 +2424,18 @@ mod tests {
     }
 
     #[test]
-    fn is_inside_work_tree_distinguishes_repos_from_plain_directories() -> Result<()> {
+    fn is_inside_repository_distinguishes_repos_from_plain_directories() -> Result<()> {
         let (dir, git) = crate::test_helpers::init_repo()?;
-        assert!(git.is_inside_work_tree()?, "a git repo is a work tree");
+        assert!(
+            git.is_inside_repository()?,
+            "init_repo creates a repository"
+        );
 
         let plain = tempfile::tempdir()?;
         let outside = Git::with_workdir(false, plain.path());
         assert!(
-            !outside.is_inside_work_tree()?,
-            "a plain directory is not a work tree"
+            !outside.is_inside_repository()?,
+            "a plain directory is not a repository"
         );
 
         drop(dir);

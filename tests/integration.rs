@@ -5238,3 +5238,21 @@ fn an_unknown_configured_remote_is_reported_when_nothing_is_fetched() {
         .success()
         .stderr(predicate::str::contains("unknown remote: no-such-remote"));
 }
+
+#[test]
+fn a_repository_git_refuses_to_trust_is_not_reported_as_missing() {
+    let dir = init_repo();
+    configure(&dir);
+    let empty = TempDir::new().unwrap();
+    Command::cargo_bin("git-wipe")
+        .unwrap()
+        .current_dir(dir.path())
+        // Git's own test switch: act as if another user owned the repository.
+        .env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+        .env("GIT_CONFIG_GLOBAL", empty.path().join("none"))
+        .arg("status")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("safe.directory"))
+        .stderr(predicate::str::contains("Not a git repository").not());
+}
