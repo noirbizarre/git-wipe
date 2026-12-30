@@ -155,8 +155,11 @@ impl Ui {
             term: Term::stderr(),
             stdout: Term::stdout(),
             // Progress titles share prompt styling on both light and dark terminals.
-            heading_style: MinimalTheme::new().prompt_style,
-            muted_style: Style::new().dim(),
+            // Colors follow the stream each style is written to, so that redirecting one of
+            // the two never strips or leaks escape codes in the other.
+            heading_style: MinimalTheme::new().prompt_style.for_stderr(),
+            muted_style: Style::new().dim().for_stderr(),
+            // The table header is data, written to stdout.
             bold_style: Style::new().bold(),
             quiet: false,
         }
@@ -257,21 +260,30 @@ impl Ui {
     /// The text is printed as-is (not re-colored), so callers can embed
     /// pre-styled fragments via `console::style()`.
     pub fn success(&self, text: &str) {
-        self.write_line(&format!("{} {text}", console::style("✔").green()));
+        self.write_line(&format!(
+            "{} {text}",
+            console::style("✔").for_stderr().green()
+        ));
     }
 
     /// Print a warning with a yellow ⚠ prefix.
     ///
     /// The text is printed as-is, so callers can embed pre-styled fragments.
     pub fn warning(&self, text: &str) {
-        self.write_line(&format!("{} {text}", console::style("⚠").yellow()));
+        self.write_line(&format!(
+            "{} {text}",
+            console::style("⚠").for_stderr().yellow()
+        ));
     }
 
     /// Print an error with a red ✘ prefix.
     ///
     /// The text is printed as-is, so callers can embed pre-styled fragments.
     pub fn error(&self, text: &str) {
-        self.write_line(&format!("{} {text}", console::style("✘").red()));
+        self.write_line(&format!(
+            "{} {text}",
+            console::style("✘").for_stderr().red()
+        ));
     }
 
     /// Render a failed git operation with a friendly classification.
@@ -556,7 +568,9 @@ impl Ui {
         let noun = if count == 1 { singular } else { plural };
         self.success(&format!(
             "{} {verb}.",
-            console::style(format!("{count} {noun}")).cyan(),
+            console::style(format!("{count} {noun}"))
+                .for_stderr()
+                .cyan(),
         ));
     }
 
@@ -567,7 +581,9 @@ impl Ui {
     pub fn freed(&self, bytes: u64) {
         self.success(&format!(
             "{} freed.",
-            console::style(crate::size::format_bytes(bytes)).cyan(),
+            console::style(crate::size::format_bytes(bytes))
+                .for_stderr()
+                .cyan(),
         ));
     }
 }

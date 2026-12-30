@@ -387,7 +387,7 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                             refreshed_remotes.insert(remote.clone());
                             progress.item_finished(
                                 index,
-                                &format!("{} updated", console::style(remote).cyan()),
+                                &format!("{} updated", console::style(remote).for_stderr().cyan()),
                                 true,
                             );
                             report.fetch.remotes.push(RemoteFetch {
@@ -398,7 +398,7 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                         Err(e) => {
                             progress.item_finished(
                                 index,
-                                &format!("{} failed", console::style(remote).red()),
+                                &format!("{} failed", console::style(remote).for_stderr().red()),
                                 false,
                             );
                             errors.push((remote.clone(), e));
@@ -528,7 +528,10 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                             if let Some(progress) = &mut progress {
                                 progress.item_finished(
                                     index,
-                                    &format!("{} updated", console::style(branch).cyan()),
+                                    &format!(
+                                        "{} updated",
+                                        console::style(branch).for_stderr().cyan()
+                                    ),
                                     true,
                                 );
                             }
@@ -538,7 +541,10 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                             if let Some(progress) = &mut progress {
                                 progress.item_finished(
                                     index,
-                                    &format!("{} failed", console::style(branch).red()),
+                                    &format!(
+                                        "{} failed",
+                                        console::style(branch).for_stderr().red()
+                                    ),
                                     false,
                                 );
                             }
@@ -1135,7 +1141,7 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                                     }
                                     ui.success(&format!(
                                         "{} removed.",
-                                        console::style(tilde_path(&wt.path)).cyan(),
+                                        console::style(tilde_path(&wt.path)).for_stderr().cyan(),
                                     ));
                                     ItemStatus::Removed
                                 }
@@ -1276,7 +1282,7 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                                 }
                                 ui.success(&format!(
                                     "{} removed.",
-                                    console::style(tilde_path(&wt.path)).cyan(),
+                                    console::style(tilde_path(&wt.path)).for_stderr().cyan(),
                                 ));
                                 ItemStatus::Removed
                             }
@@ -1442,7 +1448,7 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
             if merged.is_empty() {
                 ui.muted(&format!(
                     "No merged remote branches on {}.",
-                    console::style(remote).cyan()
+                    console::style(remote).for_stderr().cyan()
                 ));
                 report.remotes.push(RemoteReport {
                     remote: remote.clone(),
