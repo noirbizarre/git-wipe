@@ -149,8 +149,6 @@ pub struct CleanerOptions {
     pub delete_gone: bool,
     /// Shell command replacing `git worktree remove`; `None` uses Git.
     pub delete_worktree: Option<String>,
-    /// A problem found while resolving the settings, reported with the run's own warnings.
-    pub config_warning: Option<Message>,
     /// Shell command replacing the checked local branch deletion; `None` uses Git.
     pub delete_branch: Option<String>,
     /// Hooks run around each deletion; `None` runs nothing.
@@ -284,9 +282,6 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
     git.worktree_list()?;
     let mut report = Report::new(opts.dry_run, opts.effort, opts.min_age, opts.jobs.max(1));
     report.forge = opts.forge;
-    if let Some(warning) = &opts.config_warning {
-        warn(ui, &mut report, warning);
-    }
 
     // The fetch reports an unknown remote by failing. Without it, a mistyped name would
     // only look like a remote that has nothing to delete.
@@ -2057,7 +2052,6 @@ mod tests {
             no_remote: None,
             ignore_locks: None,
             check_busy: None,
-            worktrunk: None,
             delete_worktree: None,
             delete_branch: None,
             before_delete_worktree: None,
@@ -2088,7 +2082,6 @@ mod tests {
             no_worktrees: false,
             delete_gone: false,
             delete_worktree: None,
-            config_warning: None,
             delete_branch: None,
             hooks: Hooks::default(),
             effort: Effort::Standard,
@@ -2195,7 +2188,6 @@ mod tests {
             no_remote: None,
             ignore_locks: None,
             check_busy: None,
-            worktrunk: None,
             delete_worktree: None,
             delete_branch: None,
             before_delete_worktree: None,
@@ -2224,7 +2216,6 @@ mod tests {
             no_worktrees: true,
             delete_gone: false,
             delete_worktree: None,
-            config_warning: None,
             delete_branch: None,
             hooks: Hooks::default(),
             effort: Effort::Standard,
@@ -2561,7 +2552,6 @@ mod tests {
             protected: vec!["main".to_string()],
             ignore: Vec::new(),
             remotes: Some(vec!["origin".to_string(), "upstream".to_string()]),
-            worktrunk: None,
             delete_worktree: None,
             delete_branch: None,
             before_delete_worktree: None,
@@ -2585,7 +2575,6 @@ mod tests {
             no_remote: None,
             ignore_locks: None,
             check_busy: None,
-            worktrunk: None,
             delete_worktree: None,
             delete_branch: None,
             before_delete_worktree: None,

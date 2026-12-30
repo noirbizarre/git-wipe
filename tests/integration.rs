@@ -100,128 +100,6 @@ fn cleanup_without_worktree_removal_never_runs_the_configured_worktree_command()
     assert!(wt.exists());
 }
 
-/// Run a git command in `dir` and fail the test if it does not succeed.
-#[cfg(unix)]
-fn git_ok(dir: &TempDir, args: &[&str]) {
-    assert!(
-        StdCommand::new("git")
-            .args(args)
-            .current_dir(dir.path())
-            .status()
-            .unwrap()
-            .success(),
-        "git {args:?}"
-    );
-}
-
-/// A repository with one merged worktree, and a fake `wt` that records its
-/// arguments and removes the worktree the way a real one would.
-#[cfg(unix)]
-fn deprecated_worktrunk_fixture() -> (TempDir, std::path::PathBuf, TempDir) {
-    use std::os::unix::fs::PermissionsExt;
-
-    let dir = init_repo();
-    configure(&dir);
-    let wt = add_merged_worktree(&dir, "feature/done-wt", "linked");
-    let bin = tempfile::tempdir().unwrap();
-    let script = bin.path().join("wt");
-    std::fs::write(
-        &script,
-        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$WT_LOG\"\nexec git worktree remove \"$GIT_WIPE_WORKTREE\"\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-    (dir, wt, bin)
-}
-
-#[cfg(unix)]
-fn clean_with_fake_wt(dir: &TempDir, bin: &TempDir) -> (std::process::Output, std::path::PathBuf) {
-    let log = bin.path().join("wt.log");
-    let path = std::env::join_paths(
-        std::iter::once(bin.path().to_path_buf())
-            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
-    )
-    .unwrap();
-    let output = StdCommand::new(assert_cmd::cargo::cargo_bin!("git-wipe"))
-        .current_dir(dir.path())
-        .env("PATH", path)
-        .env("WT_LOG", &log)
-        .args([
-            "--yes",
-            "--no-color",
-            "--local-only",
-            "--no-fetch",
-            "--no-pull",
-        ])
-        .output()
-        .unwrap();
-    (output, log)
-}
-
-#[cfg(unix)]
-#[test]
-fn a_deprecated_worktrunk_setting_warns_and_still_runs_wt_remove() {
-    let (dir, wt, bin) = deprecated_worktrunk_fixture();
-    git_ok(&dir, &["config", "wipe.worktrunk", "true"]);
-
-    let (output, log) = clean_with_fake_wt(&dir, &bin);
-
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{output:?}");
-    assert!(stderr.contains("wipe.worktrunk is deprecated"), "{stderr}");
-    assert!(stderr.contains("git wipe setup"), "{stderr}");
-    assert_eq!(
-        std::fs::read_to_string(log).unwrap(),
-        "remove\nfeature/done-wt\n--foreground\n--yes\n--no-delete-branch\n"
-    );
-    assert!(!wt.exists());
-    assert!(!git_branches(&dir).contains(&"feature/done-wt".to_string()));
-}
-
-#[cfg(unix)]
-#[test]
-fn a_deprecated_worktrunk_false_warns_and_leaves_removal_to_git() {
-    let (dir, wt, bin) = deprecated_worktrunk_fixture();
-    git_ok(&dir, &["config", "wipe.worktrunk", "false"]);
-
-    let (output, log) = clean_with_fake_wt(&dir, &bin);
-
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{output:?}");
-    assert!(
-        stderr.contains("wipe.worktrunk is deprecated and has no effect"),
-        "{stderr}"
-    );
-    assert!(!log.exists(), "wt must not run");
-    assert!(!wt.exists());
-}
-
-#[cfg(unix)]
-#[test]
-fn a_delete_worktree_command_takes_precedence_over_the_deprecated_setting() {
-    let (dir, wt, bin) = deprecated_worktrunk_fixture();
-    git_ok(&dir, &["config", "wipe.worktrunk", "true"]);
-    git_ok(
-        &dir,
-        &[
-            "config",
-            "wipe.deleteWorktree",
-            "git worktree remove \"$GIT_WIPE_WORKTREE\"",
-        ],
-    );
-
-    let (output, log) = clean_with_fake_wt(&dir, &bin);
-
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{output:?}");
-    assert!(
-        stderr.contains("is ignored because wipe.deleteWorktree is set"),
-        "{stderr}"
-    );
-    assert!(!log.exists(), "wt must not run");
-    assert!(!wt.exists());
-}
-
 #[test]
 fn delete_commands_are_configured_in_any_case_and_must_not_be_empty() {
     let dir = init_repo();
@@ -1052,7 +930,7 @@ fn piped_and_redirected_json_stay_compact_even_with_forced_colors() {
         let mut command = StdCommand::new(assert_cmd::cargo::cargo_bin!("git-wipe"));
         command
             .current_dir(dir.path())
-            .args(["config", "set", "worktrunk", "false", "--json"])
+            .args(["config", "set", "checkbusy", "false", "--json"])
             .env_remove("NO_COLOR")
             .env("FORCE_COLOR", "1")
             .env("CLICOLOR_FORCE", "1");
@@ -1073,7 +951,7 @@ fn piped_and_redirected_json_stay_compact_even_with_forced_colors() {
         } else {
             output.stdout
         };
-        assert_eq!(bytes, b"{\"status\":\"success\",\"scope\":\"local\",\"action\":\"set\",\"target\":\"wipe.worktrunk\",\"value\":\"false\"}\n");
+        assert_eq!(bytes, b"{\"status\":\"success\",\"scope\":\"local\",\"action\":\"set\",\"target\":\"wipe.checkbusy\",\"value\":\"false\"}\n");
         assert!(!bytes.contains(&0x1b));
         if let Some(expected) = &expected {
             assert_eq!(&bytes, expected);
@@ -1245,7 +1123,7 @@ fn version_flag_shows_version() {
 fn successful_config_mutations_emit_exactly_one_json_acknowledgement() {
     let dir = init_repo();
     for args in [
-        vec!["set", "worktrunk", "false"],
+        vec!["set", "checkbusy", "false"],
         vec!["add", "protected", "release/*"],
         vec!["remove", "protected", "release/*"],
         vec!["add", "ignore", "wip/*"],
@@ -1306,9 +1184,9 @@ fn fatal_json_responses_preserve_the_command_schema_and_explicit_settings() {
     assert_eq!(cleanup["effort"], 3);
     assert_eq!(cleanup["jobs"], 2);
     assert!(cleanup["min_age"].is_null());
-    let config = read(&["config", "set", "worktrunk", "false", "--json"]);
+    let config = read(&["config", "set", "checkbusy", "false", "--json"]);
     assert_eq!(config["action"], "set");
-    assert_eq!(config["target"], "wipe.worktrunk");
+    assert_eq!(config["target"], "wipe.checkbusy");
     assert!(config.get("local").is_none());
 }
 
@@ -4701,7 +4579,6 @@ fn config_list_json_reports_values() {
         "no configured remote means all remotes"
     );
     for key in [
-        "worktrunk",
         "delete_worktree",
         "delete_branch",
         "before_delete_worktree",
@@ -5159,44 +5036,6 @@ fn a_failing_before_hook_shows_its_output_in_the_terminal() {
         .assert()
         .stderr(predicate::str::contains("exited with status 3"))
         .stderr(predicate::str::contains("refused by policy"));
-}
-
-#[test]
-fn a_worktrunk_setting_without_a_value_means_true_like_other_booleans() {
-    let dir = init_repo();
-    configure(&dir);
-    let config = dir.path().join(".git/config");
-    let mut content = std::fs::read_to_string(&config).unwrap();
-    content.push_str("[wipe]\n\tworktrunk\n");
-    std::fs::write(&config, content).unwrap();
-    Command::cargo_bin("git-wipe")
-        .unwrap()
-        .current_dir(dir.path())
-        .args(["--dry-run", "--yes", "--local-only", "--no-fetch"])
-        .assert()
-        .success()
-        .stderr(predicate::str::contains("wipe.worktrunk is deprecated"));
-}
-
-#[test]
-fn the_json_report_carries_configuration_deprecation_warnings() {
-    let dir = init_repo();
-    configure(&dir);
-    let output = StdCommand::new(assert_cmd::cargo::cargo_bin!("git-wipe"))
-        .current_dir(dir.path())
-        .env("GIT_CONFIG_COUNT", "1")
-        .env("GIT_CONFIG_KEY_0", "wipe.worktrunk")
-        .env("GIT_CONFIG_VALUE_0", "false")
-        .args(["--json", "--dry-run", "--local-only", "--no-fetch"])
-        .output()
-        .unwrap();
-    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert!(
-        report["warnings"][0]
-            .as_str()
-            .is_some_and(|w| w.contains("wipe.worktrunk is deprecated")),
-        "{report}"
-    );
 }
 
 #[test]

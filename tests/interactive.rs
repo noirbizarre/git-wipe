@@ -1325,46 +1325,6 @@ fn setup_preserves_editable_defaults_and_accepts_empty_patterns() {
     }
 }
 
-/// Run `git wipe setup` on a repository that still sets the deprecated
-/// `wipe.worktrunk = true`, answering the migration question with `answer`.
-fn setup_with_deprecated_worktrunk(answer: &[u8]) -> tempfile::TempDir {
-    let dir = init_repo();
-    configure(&dir);
-    git(&dir, &["config", "wipe.worktrunk", "true"]);
-    let mut session = Session::start(&dir, &["setup", "--no-color"]);
-    session.expect("Which branches should be protected from deletion?");
-    session.send(b"\r");
-    session.expect("Additional patterns to protect");
-    session.send(b"\r");
-    session.expect("Branch patterns to ignore entirely");
-    session.send(b"\r");
-    session.expect("wipe.worktrunk is deprecated");
-    session.send(answer);
-    session.finish(true);
-    dir
-}
-
-#[test]
-fn setup_replaces_a_deprecated_worktrunk_setting_with_a_delete_worktree_command() {
-    // Enter accepts the default answer, which is Yes.
-    let dir = setup_with_deprecated_worktrunk(b"\r");
-    let local = git(&dir, &["config", "--local", "--no-includes", "--list"]);
-    assert!(
-        local.contains("wipe.deleteworktree=wt remove \"${GIT_WIPE_BRANCH:-$GIT_WIPE_WORKTREE}\""),
-        "{local}"
-    );
-    assert!(!local.contains("wipe.worktrunk="), "{local}");
-}
-
-#[test]
-fn declining_the_migration_keeps_the_deprecated_worktrunk_setting_working() {
-    // The left button selects No whatever the default is.
-    let dir = setup_with_deprecated_worktrunk(b"\x1b[D\r");
-    let local = git(&dir, &["config", "--local", "--no-includes", "--list"]);
-    assert!(local.contains("wipe.worktrunk=true"), "{local}");
-    assert!(!local.contains("wipe.deleteworktree="), "{local}");
-}
-
 #[test]
 fn only_multi_selects_show_the_keyboard_footer() {
     let dir = init_repo();

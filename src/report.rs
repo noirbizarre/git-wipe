@@ -400,8 +400,6 @@ pub struct ConfigReport {
     pub min_size: Option<Size>,
     /// `null` means "use the CPU count".
     pub jobs: Option<u32>,
-    /// Deprecated: replaced by `delete_worktree`. `null` means not set.
-    pub worktrunk: Option<bool>,
     /// `null` means Git's own `git worktree remove`.
     pub delete_worktree: Option<String>,
     /// `null` means git-wipe's own checked branch deletion.
@@ -642,7 +640,6 @@ mod tests {
                 check_busy: None,
                 branch_protected: Vec::new(),
                 branch_ignored: Vec::new(),
-                worktrunk: None,
                 delete_worktree: None,
                 delete_branch: None,
                 before_delete_worktree: None,
@@ -673,7 +670,6 @@ mod tests {
             check_busy: None,
             branch_protected: Vec::new(),
             branch_ignored: Vec::new(),
-            worktrunk: Some(true),
             delete_worktree: None,
             delete_branch: None,
             before_delete_worktree: None,

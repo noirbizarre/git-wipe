@@ -395,13 +395,6 @@ fn handle_config_command(
                     ui.field(label, hook.as_deref().unwrap_or("(none)"));
                 }
 
-                if let Some(worktrunk) = cfg.worktrunk {
-                    ui.field(
-                        "worktrunk (deprecated)",
-                        if worktrunk { "enabled" } else { "disabled" },
-                    );
-                }
-
                 ui.field(
                     "effort",
                     &match cfg.effort {
@@ -563,7 +556,6 @@ fn load_config_report(git: &git::Git, scope: git::ConfigReadScope) -> Result<rep
         min_age: cfg.as_ref().and_then(|c| c.min_age),
         min_size: cfg.as_ref().and_then(|c| c.min_size),
         jobs: cfg.as_ref().and_then(|c| c.jobs),
-        worktrunk: cfg.as_ref().and_then(|c| c.worktrunk),
         delete_worktree: cfg.as_ref().and_then(|c| c.delete_worktree.clone()),
         delete_branch: cfg.as_ref().and_then(|c| c.delete_branch.clone()),
         before_delete_worktree: cfg.as_ref().and_then(|c| c.before_delete_worktree.clone()),
@@ -644,7 +636,6 @@ fn handle_clean(git: &git::Git, ui: &ui::Ui, cli: &Cli) -> Result<()> {
         config::load_or_setup(git, ui)?
     };
 
-    let (delete_worktree, config_warning) = resolve_delete_worktree(&cfg);
     let effort = resolve_effort(cli, &cfg)?;
     let min_age = resolve_min_age(cli, &cfg);
     let min_size = resolve_min_size(cli, &cfg);
@@ -663,8 +654,7 @@ fn handle_clean(git: &git::Git, ui: &ui::Ui, cli: &Cli) -> Result<()> {
         remotes: cli.remotes.clone(),
         no_worktrees: cli.no_worktrees,
         delete_gone: cli.delete_gone,
-        delete_worktree,
-        config_warning,
+        delete_worktree: cfg.delete_worktree.clone(),
         delete_branch: cfg.delete_branch.clone(),
         hooks: cleaner::Hooks {
             before_delete_worktree: cfg.before_delete_worktree.clone(),
@@ -767,46 +757,6 @@ fn resolve_jobs(cli: &Cli, cfg: &config::Config) -> usize {
         || std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get),
         |jobs| jobs as usize,
     )
-}
-
-/// Resolve the command that removes worktrees, if one replaces `git worktree remove`.
-///
-/// Priority: `wipe.deleteWorktree` > the deprecated `wipe.worktrunk = true`.
-/// The deprecated setting still works for now; the returned warning says how to
-/// replace it, and belongs in the JSON report as much as in the terminal.
-fn resolve_delete_worktree(cfg: &config::Config) -> (Option<String>, Option<message::Message>) {
-    const GLOBAL_HINT: &str = "Add --global if it is set in your global configuration.";
-    match (cfg.worktrunk, &cfg.delete_worktree) {
-        (None, command) => (command.clone(), None),
-        (Some(true), None) => (
-            Some(user_command::WORKTRUNK_RECIPE.to_string()),
-            Some(
-                message::Message::new(
-                    "wipe.worktrunk is deprecated and will be removed. It currently runs \
-                     wipe.deleteWorktree = ",
-                )
-                .value(user_command::WORKTRUNK_RECIPE)
-                .text(
-                    ". Run `git wipe setup` to store that command, \
-                     or see the README for the recipe.",
-                ),
-            ),
-        ),
-        (Some(value), command) => {
-            let reason = if value {
-                "is ignored because wipe.deleteWorktree is set"
-            } else {
-                "has no effect"
-            };
-            (
-                command.clone(),
-                Some(message::Message::new(format!(
-                    "wipe.worktrunk is deprecated and {reason}. Remove it with \
-                     `git wipe config unset worktrunk`. {GLOBAL_HINT}"
-                ))),
-            )
-        }
-    }
 }
 
 #[cfg(test)]

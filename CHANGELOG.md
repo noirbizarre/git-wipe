@@ -10,13 +10,13 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 > old names, and their links resolve through GitHub's repository redirect.
 > There is no automatic configuration migration. Back up each Git config file
 > containing old settings, then manually move the supported `protected`,
-> `ignore`, `remote`, `worktrunk`, `effort`, `minage` and `jobs` entries from
+> `ignore`, `remote`, `effort`, `minage` and `jobs` entries from
 > `[sync]` to `[wipe]`, preserving repeated entries and their scope. Review any
 > existing `[wipe]` entries before combining them. In `[branch "<name>"]`
 > sections, rename `sync-protected` to `wipe-protected` and `sync-ignored` to
 > `wipe-ignored`. Review other old keys individually rather than copying them
 > wholesale; the README's Configuration section lists the current settings, and
-> `wipe.deleteWorktree` replaces the deprecated `worktrunk` entry.
+> `wipe.deleteWorktree` replaces the removed `worktrunk` entry.
 > Run `git wipe config list` to review the result before cleanup.
 
 ## [0.10.1](https://github.com/noirbizarre/git-wipe/compare/0.10.0..0.10.1) - 2026-12-30

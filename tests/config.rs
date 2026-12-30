@@ -413,8 +413,14 @@ fn busy_check_booleans_are_canonicalized_and_reload_across_scopes() {
 }
 
 #[test]
-fn worktrunk_booleans_are_canonicalized_and_reload_across_scopes() {
-    assert_boolean_round_trips("worktrunk", "worktrunk");
+fn the_removed_worktrunk_setting_is_refused_instead_of_being_stored_without_effect() {
+    let sandbox = Sandbox::new();
+    sandbox
+        .command(true)
+        .args(["config", "set", "worktrunk", "true"])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("unknown configuration key"));
 }
 
 #[test]

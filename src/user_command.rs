@@ -23,14 +23,6 @@ pub const TIP_VAR: &str = "GIT_WIPE_TIP";
 /// Set to `1` when git-wipe has decided the removal must be forced.
 pub const FORCE_VAR: &str = "GIT_WIPE_FORCE";
 
-/// The `wipe.deleteWorktree` recipe that reproduces the deprecated
-/// `wipe.worktrunk = true` behaviour.
-///
-/// `wt remove` accepts a branch or a path in the same argument, so the branch is
-/// preferred and the path covers detached and orphan worktrees. `--no-delete-branch`
-/// leaves the branch for git-wipe, which deletes it only if its tip is unchanged.
-pub const WORKTRUNK_RECIPE: &str = "wt remove \"${GIT_WIPE_BRANCH:-$GIT_WIPE_WORKTREE}\" --foreground --yes --no-delete-branch ${GIT_WIPE_FORCE:+--force}";
-
 /// What a configured command is told about its target.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Target<'a> {
