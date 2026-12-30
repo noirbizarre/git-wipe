@@ -2163,7 +2163,7 @@ mod tests {
     }
 
     #[test]
-    fn run_no_merged_branches() -> Result<()> {
+    fn a_run_without_merged_branches_succeeds() -> Result<()> {
         let (_dir, git) = crate::test_helpers::init_repo()?;
         let config = default_config();
         let ui = Ui::new();

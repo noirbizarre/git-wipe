@@ -1255,7 +1255,7 @@ mod tests {
     }
 
     #[test]
-    fn config_save_without_remotes() -> Result<()> {
+    fn a_configuration_without_remotes_can_be_saved() -> Result<()> {
         let (_dir, git) = crate::test_helpers::init_repo()?;
 
         let config = Config {
@@ -1287,7 +1287,7 @@ mod tests {
     }
 
     #[test]
-    fn config_default() {
+    fn the_default_configuration_protects_main_and_master() {
         let config = Config::default();
         assert_eq!(config.protected, vec!["main", "master"]);
         assert!(config.ignore.is_empty());
@@ -1312,7 +1312,7 @@ mod tests {
     }
 
     #[test]
-    fn config_ignore_roundtrip() -> Result<()> {
+    fn ignore_patterns_survive_a_save_and_reload() -> Result<()> {
         let (_dir, git) = crate::test_helpers::init_repo()?;
 
         let config = Config {
@@ -1488,7 +1488,7 @@ mod tests {
     }
 
     #[test]
-    fn config_effort_roundtrip() -> Result<()> {
+    fn effort_survives_a_save_and_reload() -> Result<()> {
         let (_dir, git) = crate::test_helpers::init_repo()?;
 
         let config = Config {
@@ -1531,7 +1531,7 @@ mod tests {
     }
 
     #[test]
-    fn config_min_size_roundtrip() -> Result<()> {
+    fn min_size_survives_a_save_and_reload() -> Result<()> {
         let (_dir, git) = crate::test_helpers::init_repo()?;
 
         let config = Config {
@@ -1690,7 +1690,7 @@ mod tests {
     }
 
     #[test]
-    fn config_worktrunk_roundtrip() -> Result<()> {
+    fn worktrunk_survives_a_save_and_reload() -> Result<()> {
         let (_dir, git) = crate::test_helpers::init_repo()?;
 
         // Save with worktrunk enabled

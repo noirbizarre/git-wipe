@@ -398,7 +398,7 @@ mod tests {
     }
 
     #[test]
-    fn cli_default_flags() {
+    fn no_option_is_enabled_by_default() {
         let cli = Cli::parse_from(["git-wipe"]);
         assert!(!cli.yes);
         assert!(!cli.force);
@@ -435,7 +435,7 @@ mod tests {
     }
 
     #[test]
-    fn cli_flag_parsing() {
+    fn short_and_long_flags_are_parsed() {
         let cli = Cli::parse_from([
             "git-wipe",
             "-y",
@@ -455,7 +455,7 @@ mod tests {
     }
 
     #[test]
-    fn cli_force_flag() {
+    fn force_does_not_confirm_deletions() {
         assert!(Cli::parse_from(["git-wipe", "--force"]).force);
         assert!(Cli::parse_from(["git-wipe", "-f"]).force);
         // --force does not auto-confirm the main selection prompt.
@@ -463,14 +463,14 @@ mod tests {
     }
 
     #[test]
-    fn cli_no_pull_flag() {
+    fn no_pull_leaves_the_fetch_enabled() {
         let cli = Cli::parse_from(["git-wipe", "--no-pull"]);
         assert!(cli.no_pull);
         assert!(!cli.no_fetch);
     }
 
     #[test]
-    fn cli_effort_flag() {
+    fn effort_accepts_the_lowest_and_highest_levels() {
         assert_eq!(
             Cli::parse_from(["git-wipe", "--effort", "1"]).effort,
             Some(1)
@@ -489,7 +489,7 @@ mod tests {
     }
 
     #[test]
-    fn cli_min_age_flag() {
+    fn min_age_accepts_a_duration_and_is_unset_by_default() {
         let cli = Cli::parse_from(["git-wipe", "--min-age", "2h"]);
         assert_eq!(cli.min_age, Some("2h".parse().unwrap()));
         assert_eq!(Cli::parse_from(["git-wipe"]).min_age, None);
@@ -502,7 +502,7 @@ mod tests {
     }
 
     #[test]
-    fn cli_min_size_flag() {
+    fn min_size_accepts_a_size_and_is_unset_by_default() {
         let cli = Cli::parse_from(["git-wipe", "--min-size", "100M"]);
         assert_eq!(cli.min_size, Some("100M".parse().unwrap()));
         assert_eq!(Cli::parse_from(["git-wipe"]).min_size, None);
@@ -528,7 +528,7 @@ mod tests {
     }
 
     #[test]
-    fn cli_forge_flag() {
+    fn forge_accepts_an_optional_known_kind() {
         assert_eq!(Cli::parse_from(["git-wipe"]).forge, None);
         assert_eq!(
             Cli::parse_from(["git-wipe", "--forge"]).forge,
@@ -571,7 +571,7 @@ mod tests {
     }
 
     #[test]
-    fn cli_config_subcommand() {
+    fn config_actions_receive_their_key_and_value() {
         let cli = Cli::parse_from(["git-wipe", "config", "list"]);
         assert!(cli.command.is_some());
         match cli.command.unwrap() {
@@ -608,7 +608,7 @@ mod tests {
     }
 
     #[test]
-    fn cli_status_subcommand() {
+    fn status_lists_unmerged_entries_by_default() {
         let cli = Cli::parse_from(["git-wipe", "status"]);
         match cli.command.unwrap() {
             Command::Status { merged, .. } => assert!(!merged),
@@ -617,7 +617,7 @@ mod tests {
     }
 
     #[test]
-    fn cli_status_list_alias() {
+    fn list_is_an_alias_of_status() {
         let cli = Cli::parse_from(["git-wipe", "list"]);
         match cli.command.unwrap() {
             Command::Status { merged, .. } => assert!(!merged),
@@ -626,7 +626,7 @@ mod tests {
     }
 
     #[test]
-    fn cli_status_merged_flag() {
+    fn status_accepts_the_merged_filter() {
         let cli = Cli::parse_from(["git-wipe", "status", "--merged"]);
         match cli.command.unwrap() {
             Command::Status { merged, .. } => assert!(merged),
@@ -635,7 +635,7 @@ mod tests {
     }
 
     #[test]
-    fn cli_global_flags_after_a_subcommand() {
+    fn analysis_flags_are_accepted_after_status() {
         let mut cli = Cli::parse_from([
             "git-wipe",
             "status",
@@ -662,7 +662,7 @@ mod tests {
     }
 
     #[test]
-    fn cli_global_flags_before_a_subcommand() {
+    fn analysis_flags_are_accepted_before_status() {
         let cli = Cli::parse_from([
             "git-wipe",
             "--effort",

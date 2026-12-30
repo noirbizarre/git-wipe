@@ -157,32 +157,32 @@ mod tests {
     }
 
     #[test]
-    fn extract_pid_equals_sign() {
+    fn a_pid_after_an_equals_sign_is_extracted() {
         assert_eq!(extract_pid("pid=1234"), Some(1234));
     }
 
     #[test]
-    fn extract_pid_colon_with_space() {
+    fn a_pid_after_a_colon_and_space_is_extracted() {
         assert_eq!(extract_pid("pid: 1234"), Some(1234));
     }
 
     #[test]
-    fn extract_pid_uppercase_with_space() {
+    fn a_pid_after_an_uppercase_token_is_extracted() {
         assert_eq!(extract_pid("PID 1234"), Some(1234));
     }
 
     #[test]
-    fn extract_pid_prefixed_token() {
+    fn a_pid_after_a_prefixed_token_is_extracted() {
         assert_eq!(extract_pid("owner-pid=1234"), Some(1234));
     }
 
     #[test]
-    fn extract_pid_no_separator() {
+    fn a_pid_directly_after_the_token_is_extracted() {
         assert_eq!(extract_pid("pid1234"), Some(1234));
     }
 
     #[test]
-    fn extract_pid_embedded_in_longer_reason() {
+    fn a_pid_inside_a_longer_reason_is_extracted() {
         assert_eq!(
             extract_pid("locked by agent-session pid=4242 on host x"),
             Some(4242)
@@ -195,17 +195,17 @@ mod tests {
     }
 
     #[test]
-    fn extract_pid_no_match() {
+    fn a_reason_without_a_pid_yields_none() {
         assert_eq!(extract_pid("do not touch"), None);
     }
 
     #[test]
-    fn extract_pid_no_digits_after_token() {
+    fn a_pid_token_without_digits_yields_none() {
         assert_eq!(extract_pid("pid=unknown"), None);
     }
 
     #[test]
-    fn extract_pid_empty_reason() {
+    fn an_empty_reason_yields_no_pid() {
         assert_eq!(extract_pid(""), None);
     }
 

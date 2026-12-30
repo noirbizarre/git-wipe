@@ -2483,7 +2483,7 @@ mod tests {
     }
 
     #[test]
-    fn classify_network_signatures() {
+    fn network_error_messages_are_classified_as_network() {
         let cases = [
             "ssh: connect to host github.com port 22: No route to host\nfatal: Could not read from remote repository.",
             "ssh: Could not resolve hostname github.com: Temporary failure in name resolution",
@@ -2501,7 +2501,7 @@ mod tests {
     }
 
     #[test]
-    fn classify_auth_signatures() {
+    fn authentication_error_messages_are_classified_as_auth() {
         let cases = [
             "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.",
             "remote: HTTP Basic: Access denied\nfatal: Authentication failed for 'https://example.com/foo.git/'",
@@ -2516,7 +2516,7 @@ mod tests {
     }
 
     #[test]
-    fn classify_other() {
+    fn unrecognized_git_errors_are_classified_as_other() {
         let cases = [
             "",
             "fatal: ambiguous argument 'HEAD~10': unknown revision",
@@ -2620,7 +2620,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_branch_list_empty() {
+    fn an_empty_branch_listing_parses_to_no_branches() {
         let branches = parse_branch_list("");
         assert!(branches.is_empty());
     }
@@ -2841,7 +2841,7 @@ bare
     }
 
     #[test]
-    fn parse_worktree_list_locked_no_reason() {
+    fn a_lock_without_a_reason_is_parsed() {
         let output = "\
 worktree /home/user/project
 HEAD 1111111111111111111111111111111111111111
@@ -2864,7 +2864,7 @@ locked
     }
 
     #[test]
-    fn parse_worktree_list_locked_with_reason() {
+    fn a_lock_reason_is_parsed() {
         let output = "\
 worktree /home/user/project
 HEAD 1111111111111111111111111111111111111111
@@ -2890,7 +2890,7 @@ locked work in progress, do not remove
 
     /// Integration test: verify basic git operations in a temporary repo.
     #[test]
-    fn git_in_temp_repo() -> Result<()> {
+    fn basic_git_operations_work_in_a_temporary_repository() -> Result<()> {
         let (dir, git) = crate::test_helpers::init_repo()?;
         let path = dir.path();
 
@@ -3294,7 +3294,7 @@ locked work in progress, do not remove
     }
 
     #[test]
-    fn remotes_empty() -> Result<()> {
+    fn a_new_repository_has_no_remotes() -> Result<()> {
         let (_dir, git) = crate::test_helpers::init_repo()?;
 
         let remotes = git.remotes()?;
@@ -3731,7 +3731,7 @@ locked work in progress, do not remove
     }
 
     #[test]
-    fn worktree_list_integration() -> Result<()> {
+    fn worktree_list_returns_the_main_and_linked_worktrees() -> Result<()> {
         let (dir, git) = crate::test_helpers::init_repo()?;
         let path = dir.path();
 
@@ -3775,7 +3775,7 @@ locked work in progress, do not remove
     }
 
     #[test]
-    fn branch_protected_list_empty() -> Result<()> {
+    fn no_branch_is_protected_without_a_flag() -> Result<()> {
         let (_dir, git) = crate::test_helpers::init_repo()?;
 
         let protected = git.branch_protected_list()?;
@@ -3945,7 +3945,7 @@ locked work in progress, do not remove
     // ── Pull / fast-forward tests ────────────────────────────────────
 
     #[test]
-    fn branch_upstream_with_tracking() -> Result<()> {
+    fn a_tracking_branch_has_an_upstream() -> Result<()> {
         let (_dir, work_path, _bare_path) = init_repo_with_local_remote()?;
         let git = Git::with_workdir(false, &work_path);
 
@@ -3959,7 +3959,7 @@ locked work in progress, do not remove
     }
 
     #[test]
-    fn branch_upstream_without_tracking() -> Result<()> {
+    fn a_branch_without_tracking_has_no_upstream() -> Result<()> {
         let (dir, _git) = crate::test_helpers::init_repo()?;
         let git = Git::with_workdir(false, dir.path());
 
@@ -4440,7 +4440,7 @@ locked work in progress, do not remove
     }
 
     #[test]
-    fn branch_ignored_flag_roundtrip() -> Result<()> {
+    fn a_branch_ignored_flag_can_be_set_and_read_back() -> Result<()> {
         let (_dir, git) = crate::test_helpers::init_repo_with_branches()?;
 
         assert!(git.branch_ignored_list()?.is_empty());

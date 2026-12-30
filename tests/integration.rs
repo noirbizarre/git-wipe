@@ -1404,7 +1404,7 @@ fn removing_local_config_does_not_copy_or_claim_to_remove_inherited_values() {
 }
 
 #[test]
-fn config_list_no_config() {
+fn config_list_says_when_nothing_is_configured() {
     let dir = init_repo();
     Command::cargo_bin("git-wipe")
         .unwrap()
@@ -1499,7 +1499,7 @@ fn config_list_with_configured_remotes() {
 }
 
 #[test]
-fn config_set_value() {
+fn config_set_writes_the_value_to_git_config() {
     let dir = init_repo();
 
     Command::cargo_bin("git-wipe")
@@ -1682,7 +1682,7 @@ fn clean_deletes_merged_branch() {
 }
 
 #[test]
-fn clean_no_merged_branches() {
+fn cleanup_says_when_no_branch_is_merged() {
     let dir = init_repo();
     configure(&dir);
     // No extra branches — nothing to delete
@@ -1734,7 +1734,7 @@ fn clean_local_only_deletes_local() {
 // ── Per-branch protection ───────────────────────────────────────────
 
 #[test]
-fn config_protect_and_unprotect() {
+fn a_branch_can_be_protected_and_unprotected() {
     let dir = init_repo();
     let p = dir.path();
 

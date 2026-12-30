@@ -647,7 +647,7 @@ mod tests {
     }
 
     #[test]
-    fn ui_default() {
+    fn the_default_ui_builds_usable_styles() {
         let ui = Ui::default();
         // Smoke test: styles should be constructable
         let styled = ui.heading_style.apply_to("test");
@@ -679,13 +679,13 @@ mod tests {
     }
 
     #[test]
-    fn summary_singular() {
+    fn a_singular_summary_does_not_panic() {
         let ui = Ui::new();
         ui.summary(1, "branch", "branches", "deleted");
     }
 
     #[test]
-    fn summary_plural() {
+    fn a_plural_summary_does_not_panic() {
         let ui = Ui::new();
         ui.summary(5, "branch", "branches", "deleted");
     }
@@ -796,7 +796,7 @@ mod tests {
 
     #[test]
     #[cfg(unix)]
-    fn tilde_path_exact_home() {
+    fn the_home_directory_itself_is_shortened_to_a_tilde() {
         let home = std::env::var("HOME").expect("HOME must be set for this test");
         // Exact HOME path (no trailing slash) should become just "~"
         assert_eq!(tilde_path(std::path::Path::new(&home)), "~");
