@@ -1508,7 +1508,7 @@ fn config_set_value() {
         .current_dir(dir.path())
         .assert()
         .success()
-        .stderr(predicate::str::contains("Set remote = upstream"));
+        .stderr(predicate::str::contains("Set wipe.remote = upstream"));
 
     // Verify with git config
     let output = StdCommand::new("git")
@@ -1538,7 +1538,7 @@ fn config_set_replaces_every_value_of_a_multi_valued_key() {
         .current_dir(dir.path())
         .assert()
         .success()
-        .stderr(predicate::str::contains("Set protected = release"));
+        .stderr(predicate::str::contains("Set wipe.protected = release"));
 
     let output = StdCommand::new("git")
         .args(["config", "--get-all", "wipe.protected"])

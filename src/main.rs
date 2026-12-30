@@ -462,7 +462,7 @@ fn handle_config_command(
             let value = config::normalize_value(&full_key, &value)
                 .with_context(|| format!("invalid value for {full_key}"))?;
             git.config_set_scoped(&full_key, &value, write_scope)?;
-            ui.success(&format!("Set {key} = {value}"));
+            ui.success(&format!("Set {full_key} = {value}"));
             Ok(())
         }
 
