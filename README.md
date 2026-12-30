@@ -874,7 +874,7 @@ Cleanup runs in four steps:
 2. **Update merge targets.** Fast-forward protected branches to their upstreams, including those in other worktrees.
    Each update fetches only its resolved upstream branch. Ignored upstreams (including upstreams of
    locally ignore-flagged branches) and branches without upstreams are skipped;
-   divergence produces a warning, never a reset. Skip this phase with `--no-pull`.
+   divergence is reported as an error, never resolved with a reset. Skip this phase with `--no-pull`.
    Use both `--no-fetch --no-pull` to skip both update phases.
 
 3. **Clean local branches and worktrees.** Find cleanup candidates and let you choose what to remove.
