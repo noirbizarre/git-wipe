@@ -137,6 +137,27 @@ struct MessageContext {
     source: anyhow::Error,
 }
 
+/// The causes hidden behind an error's headline, one line per entry.
+///
+/// A Git failure is already summarized by its short cause, so it adds nothing here.
+pub fn causes(error: &anyhow::Error) -> Vec<String> {
+    if error.is::<crate::git::GitCommandError>() {
+        return Vec::new();
+    }
+    error
+        .chain()
+        .skip(1)
+        .flat_map(|cause| {
+            cause
+                .to_string()
+                .lines()
+                .map(|line| line.trim_end().to_string())
+                .filter(|line| !line.is_empty())
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
 /// Foreign errors remain verbatim; only our structured diagnostics carry highlight spans.
 pub fn terminal_error(error: &(dyn std::error::Error + 'static)) -> String {
     if let Some(message) = error.downcast_ref::<Message>() {

@@ -5138,3 +5138,25 @@ fn preferences_without_protection_are_not_a_configuration() {
     let stdout = String::from_utf8_lossy(&output.get_output().stdout).into_owned();
     assert!(stdout.contains("feature/done"), "{stdout}");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_failing_before_hook_shows_its_output_in_the_terminal() {
+    let dir = common::init_repo();
+    common::configure(&dir);
+    common::add_branches(&dir);
+    Command::cargo_bin("git-wipe")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["config", "set", "beforeDeleteBranch"])
+        .arg("echo refused by policy >&2; exit 3")
+        .assert()
+        .success();
+    Command::cargo_bin("git-wipe")
+        .unwrap()
+        .current_dir(dir.path())
+        .args(["--yes", "--local-only", "--no-fetch", "--no-pull"])
+        .assert()
+        .stderr(predicate::str::contains("exited with status 3"))
+        .stderr(predicate::str::contains("refused by policy"));
+}

@@ -32,7 +32,17 @@ use crate::worktrees::{find_orphan_worktrees, is_too_young, worktree_size};
 /// Report a failed operation to both the user and the JSON report.
 fn fail(ui: &Ui, report: &mut Report, action: &str, target: &str, err: &anyhow::Error) {
     ui.report_failure(action, target, err);
+    show_causes(ui, err);
     report.push_error(action, target, err);
+}
+
+/// Print what the headline of a failure leaves out, such as the output of a hook.
+fn show_causes(ui: &Ui, err: &anyhow::Error) {
+    let causes: Vec<Message> = crate::message::causes(err)
+        .into_iter()
+        .map(Message::from)
+        .collect();
+    ui.details(&causes);
 }
 
 /// [`fail`] for a failure on a filesystem path.
@@ -42,6 +52,7 @@ fn fail(ui: &Ui, report: &mut Report, action: &str, target: &str, err: &anyhow::
 /// already have.
 fn fail_path(ui: &Ui, report: &mut Report, action: &str, path: &Path, err: &anyhow::Error) {
     ui.report_failure(action, &tilde_path(path), err);
+    show_causes(ui, err);
     report.push_error(action, &path_string(path), err);
 }
 
@@ -4046,6 +4057,10 @@ mod tests {
 
         // One failure is reported once: the branch deletion is not even attempted.
         assert_eq!(report.summary.errors, 1, "{:?}", report.errors);
+        // The user needs the hook's own output to fix it.
+        let details = report.errors[0].details.join("\n");
+        assert!(details.contains("exited with status 1"), "{details}");
+        assert!(details.contains("refused"), "{details}");
         assert_eq!(report.summary.worktrees_removed, 0);
         assert!(Path::new(&wt_path).exists());
         assert!(git.branch_exists("feature/wt")?);

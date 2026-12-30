@@ -144,7 +144,7 @@ impl ReportError {
             target: target.to_string(),
             kind,
             message,
-            details: Vec::new(),
+            details: crate::message::causes(err),
         }
     }
 }
@@ -334,7 +334,7 @@ impl Report {
 
     /// Record a non-fatal failure. The run keeps going, exactly as in text mode.
     pub fn push_error(&mut self, action: &str, target: &str, err: &anyhow::Error) {
-        self.push_detailed_error(action, target, err, Vec::new());
+        self.push_detailed_error(action, target, err, crate::message::causes(err));
     }
 
     /// [`Self::push_error`] with the lines explaining the failure.
