@@ -210,7 +210,10 @@ pub fn scan(
         let value = probe.unwrap_or_else(|err| {
             let message = Message::new("Could not check whether ")
                 .value(branch)
-                .text(format!(" has unmerged commits: {err}"));
+                .text(format!(
+                    " has unmerged commits: {}",
+                    crate::message::summary(&err)
+                ));
             ui.warning(&message.terminal());
             warnings.push(message.to_string());
             true
@@ -237,8 +240,8 @@ pub fn scan(
             Ok(false) => flags.clean = true,
             Err(err) => {
                 let message = Message::new("Could not check the status of ")
-                    .value(tilde_path(&wt.path))
-                    .text(format!(": {err}"));
+                    .path(&wt.path)
+                    .text(format!(": {}", crate::message::summary(&err)));
                 ui.warning(&message.terminal());
                 warnings.push(message.to_string());
             }

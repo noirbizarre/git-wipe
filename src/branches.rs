@@ -363,7 +363,7 @@ fn run_strategies(
                     // Keep probing the remaining targets, branches and
                     // strategies, but remember why this one could not answer.
                     Err(e) => {
-                        failure.get_or_insert_with(|| e.to_string());
+                        failure.get_or_insert_with(|| crate::message::summary(&e));
                     }
                 };
             }
@@ -447,7 +447,13 @@ pub fn find_merged_local(
                     if !ancestor_warning {
                         found
                             .warnings
-                            .push(format!("Merge detection partially failed: {error}").into());
+                            .push(
+                                format!(
+                                    "Merge detection partially failed: {}. The other branches were still checked.",
+                                    crate::message::summary(&error)
+                                )
+                                .into(),
+                            );
                         ancestor_warning = true;
                     }
                     false

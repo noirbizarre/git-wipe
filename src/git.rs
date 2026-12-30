@@ -654,7 +654,11 @@ impl Git {
         self.run(&args)?;
 
         Ok(self.run(&["remote", "prune", remote]).err().map(|e| {
-            format!("Could not prune stale tracking refs of ignored branches on {remote}: {e}")
+            format!(
+                "Could not prune stale tracking refs of ignored branches on {remote}: {}. \
+                 Run `git remote prune {remote}` to retry.",
+                crate::message::summary(&e)
+            )
         }))
     }
 

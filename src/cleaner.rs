@@ -247,9 +247,9 @@ fn dirty_branches(
         .collect();
     let probes = parallel::map(&to_probe, jobs, |_, (_, wt)| {
         git.worktree_dirty(&wt.path, ignore_locks).map_err(|e| {
-            Message::new("Could not check status of ")
-                .value(tilde_path(&wt.path))
-                .text(format!(": {e}"))
+            Message::new("Could not check the status of ")
+                .path(&wt.path)
+                .text(format!(": {}", crate::message::summary(&e)))
         })
     });
 
@@ -927,9 +927,9 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                     Ok(v) => v,
                     Err(e) => {
                         warnings.push(
-                            Message::new("Could not check status of ")
-                                .value(tilde_path(&wt.path))
-                                .text(format!(": {e}")),
+                            Message::new("Could not check the status of ")
+                                .path(&wt.path)
+                                .text(format!(": {}", crate::message::summary(&e))),
                         );
                         false
                     }
@@ -1008,7 +1008,7 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                             Message::new("Skipping ")
                                 .yellow_value(branch)
                                 .text(" (")
-                                .value(tilde_path(&wt.path))
+                                .path(&wt.path)
                                 .text("); worktree and branch left untouched."),
                         );
                     }
@@ -1143,9 +1143,12 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                             warn(
                                 ui,
                                 &mut report,
-                                Message::new("Could not check orphan ")
-                                    .value(tilde_path(&wt.path))
-                                    .text(format!(": {err}; explicit force is required.")),
+                                Message::new("Could not check orphan ").path(&wt.path).text(
+                                    format!(
+                                        ": {}; explicit force is required.",
+                                        crate::message::summary(&err)
+                                    ),
+                                ),
                             );
                             true
                         }
@@ -2323,7 +2326,7 @@ mod tests {
         assert!(found.is_empty());
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert!(
-            warnings[0].contains("Could not check status"),
+            warnings[0].contains("Could not check the status"),
             "{warnings:?}"
         );
         Ok(())
