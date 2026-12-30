@@ -84,7 +84,8 @@ pub struct Cli {
     /// These branches are always listed for interactive selection. A deleted
     /// upstream does not prove the branch was merged, so they are only taken
     /// non-interactively with this flag; interactively they are pre-selected
-    /// unless a forge is consulted and does not report a merged or closed request.
+    /// unless their worktree is dirty, or a forge is consulted and does not report a
+    /// merged or closed request.
     /// Requires up-to-date remote-tracking refs, so it has no effect when
     /// --no-fetch is used outside of --dry-run.
     #[arg(long)]
@@ -313,7 +314,7 @@ pub enum Command {
     Status {
         #[command(flatten)]
         analysis: AnalysisArgs,
-        /// Only list branches detected as merged into a protected branch
+        /// Only list branches detected as merged, or whose request was merged or closed
         #[arg(long)]
         merged: bool,
     },
