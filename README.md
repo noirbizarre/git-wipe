@@ -880,7 +880,8 @@ Cleanup runs in four steps:
    Worktrees are removed before their branches. Skip local cleanup with `--remote-only`,
    or worktree removal with `--no-worktrees`, which also keeps the branches checked out in those worktrees.
 
-4. **Clean remote branches.** Offer remote candidates for deletion using `--force-with-lease`.
+4. **Clean remote branches.** Offer remote candidates for deletion using `--force-with-lease`,
+   so that a branch updated since the analysis is kept.
    Skip with `--local-only` or your [remote deletion preference](#remote-deletion-preferences).
    Use `--remote <NAME>` to choose deletion destinations for one run.
 

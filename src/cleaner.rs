@@ -1385,6 +1385,7 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
             let pr_merged = merged.pr_merged;
             let pr_closed = merged.pr_closed;
             let forge_decided = merged.forge_answered;
+            let expected_tips = merged.expected_tips;
             let merged = merged.candidates;
 
             if merged.is_empty() {
@@ -1462,7 +1463,7 @@ pub fn run(git: &Git, config: &Config, ui: &Ui, opts: &CleanerOptions) -> Result
                     ItemStatus::DryRun
                 } else {
                     let result = ui.spinner(&format!("Deleting {remote}/{branch}…"), || {
-                        git.remote_branch_delete(remote, branch)
+                        git.remote_branch_delete(remote, branch, &expected_tips[branch])
                     });
                     match result {
                         Ok(()) => {

@@ -1419,9 +1419,14 @@ impl Git {
         ])
     }
 
-    /// Delete a branch on a remote (with --force-with-lease for safety).
-    pub fn remote_branch_delete(&self, remote: &str, branch: &str) -> Result<()> {
-        self.run(&["push", "--delete", "--force-with-lease", remote, branch])?;
+    /// Delete a branch on a remote, only while it still points at `expected`.
+    ///
+    /// The lease names the analyzed commit: a bare `--force-with-lease` compares with
+    /// the remote-tracking ref, which any fetch during the prompt moves forward.
+    pub fn remote_branch_delete(&self, remote: &str, branch: &str, expected: &str) -> Result<()> {
+        let reference = format!("refs/heads/{branch}");
+        let lease = format!("--force-with-lease={reference}:{expected}");
+        self.run(&["push", "--delete", &lease, remote, &reference])?;
         Ok(())
     }
 

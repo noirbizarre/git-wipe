@@ -529,31 +529,31 @@ pub fn find_merged_remote(
     let targets = resolve_merge_targets(git, filter)?;
 
     let mut seen: HashSet<String> = HashSet::new();
-    let mut found = Merged::default();
+    // Read before any detection, so that deletion is only authorized for these commits.
+    let mut found = Merged {
+        expected_tips: git.ref_tips(&format!("refs/remotes/{remote}/"))?,
+        ..Merged::default()
+    };
 
     let remote_branches = git.remote_branches(remote)?;
     let is_target: HashSet<&String> = targets.iter().collect();
     let pool: Vec<Candidate> = remote_branches
         .iter()
         .filter(|b| !is_target.contains(b) && !filter.is_excluded(b))
-        .map(|b| (b.clone(), format!("{remote}/{b}")))
+        // Immutable commits prevent a moving ref from mixing evidence across tips.
+        .filter_map(|b| Some((b.clone(), found.expected_tips.get(b)?.clone())))
         .collect();
 
     if let Some(forge) = forge {
-        match git.ref_tips(&format!("refs/remotes/{remote}/")) {
-            Ok(tips) => forge_pass(
-                forge,
-                // Merge evidence comes from destinations, not necessarily the fork.
-                forge.remotes(),
-                &pool_tips(&pool, &tips),
-                &pool,
-                &mut seen,
-                &mut found,
-            ),
-            Err(e) => found
-                .warnings
-                .push(format!("Forge merge detection skipped: {e}.").into()),
-        }
+        forge_pass(
+            forge,
+            // Merge evidence comes from destinations, not necessarily the fork.
+            forge.remotes(),
+            &pool_tips(&pool, &found.expected_tips),
+            &pool,
+            &mut seen,
+            &mut found,
+        );
     }
 
     let present: HashSet<&String> = remote_branches.iter().collect();
@@ -571,7 +571,8 @@ pub fn find_merged_remote(
     for target in &remote_targets {
         let merged = git.merged_remote_branches(target, remote)?;
         for branch in merged {
-            if filter.is_excluded(&branch) {
+            // A branch that appeared since the tips were read has no commit to pin.
+            if filter.is_excluded(&branch) || !found.expected_tips.contains_key(&branch) {
                 continue;
             }
             if seen.insert(branch.clone()) {

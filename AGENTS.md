@@ -16,7 +16,7 @@ state changed after the analysis.
 Each of these should be enforced by a hook or a test. An invariant nothing
 checks is a comment, and it will be violated.
 
-1. **A branch is deleted only while its tip is still the analyzed tip.** A tip
+1. **A local or remote branch is deleted only while its tip is still the analyzed tip.** A tip
    that moves after the analysis, a checkout created after selection, or a
    replaced ref survives — enforced by `tests/analyzed_tip.rs`.
 
