@@ -187,8 +187,8 @@ BRANCH               PATH                 SIZE  AGE  STATUS
   blog-archive       ~/src/blog-archive   -     34w  merged,clean
   submit-to-registry ~/src/islamabad      -     30w  merged,dirty
   (detached)         ~/src/tree-sitter-x  -     29w  orphan,clean
-* migrate-vfs        ~/src/slicc          -     2h   unmerged
   fix/typo           -                    -     3h   merged,gone
+* migrate-vfs        ~/src/slicc          -     2h   unmerged
 ```
 
 Sizing walks each worktree's directory tree, so by default `SIZE` is always
@@ -200,8 +200,8 @@ BRANCH               PATH                 SIZE    AGE  STATUS
   blog-archive       ~/src/blog-archive   160.7M  34w  merged,clean
   submit-to-registry ~/src/islamabad      116.1M  30w  merged,dirty
   (detached)         ~/src/tree-sitter-x  6.0M    29w  orphan,clean
-* migrate-vfs        ~/src/slicc          2.8G    2h   unmerged
   fix/typo           -                    -       3h   merged,gone
+* migrate-vfs        ~/src/slicc          2.8G    2h   unmerged
 ```
 
 One line per worktree, plus one per local branch that has no worktree, sorted
