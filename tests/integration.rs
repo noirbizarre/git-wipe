@@ -797,7 +797,8 @@ fn terminal_help_is_colored_and_respects_color_opt_outs() {
         for (env, colored) in [
             (vec![], true),
             (vec![("NO_COLOR", "1")], false),
-            (vec![("NO_COLOR", ""), ("CLICOLOR_FORCE", "1")], false),
+            (vec![("NO_COLOR", "1"), ("CLICOLOR_FORCE", "1")], false),
+            (vec![("NO_COLOR", ""), ("CLICOLOR_FORCE", "1")], true),
             (vec![("TERM", "dumb")], false),
         ] {
             let (success, output) = output_in_terminal(dir.path(), &args, &env);
@@ -873,7 +874,12 @@ fn terminal_json_is_pretty_and_respects_color_overrides() {
         (
             vec!["config", "list", "--json"],
             vec![("NO_COLOR", ""), ("FORCE_COLOR", "1")],
-            false,
+            true,
+        ),
+        (
+            vec!["config", "list", "--json", "--color"],
+            vec![("NO_COLOR", "1")],
+            true,
         ),
         (
             vec!["config", "list", "--json", "--no-color"],
@@ -900,6 +906,97 @@ fn terminal_json_is_pretty_and_respects_color_overrides() {
         assert!(plain.starts_with("{\n  \""), "{plain}");
         assert!(plain.ends_with("\n}\n"), "{plain:?}");
     }
+}
+
+/// Run without a terminal, so that only an option or a variable can enable color.
+fn captured(
+    dir: &std::path::Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+) -> (std::process::Output, [bool; 2]) {
+    let output = StdCommand::new(assert_cmd::cargo::cargo_bin!("git-wipe"))
+        .current_dir(dir)
+        .args(args)
+        .envs(env.iter().copied())
+        .output()
+        .unwrap();
+    let colored = [&output.stdout, &output.stderr].map(|bytes| bytes.contains(&0x1b));
+    (output, colored)
+}
+
+#[test]
+fn piped_messages_follow_the_color_options_then_the_environment() {
+    let dir = init_repo();
+    configure(&dir);
+    for (option, env, colored) in [
+        (None, vec![], false),
+        (None, vec![("FORCE_COLOR", "1")], true),
+        (
+            None,
+            vec![("FORCE_COLOR", "0"), ("CLICOLOR_FORCE", "1")],
+            false,
+        ),
+        (None, vec![("CLICOLOR_FORCE", "1")], true),
+        (
+            None,
+            vec![("NO_COLOR", "1"), ("CLICOLOR_FORCE", "1")],
+            false,
+        ),
+        (None, vec![("NO_COLOR", "1"), ("FORCE_COLOR", "1")], false),
+        (None, vec![("NO_COLOR", ""), ("FORCE_COLOR", "1")], true),
+        (Some("--color"), vec![("NO_COLOR", "1")], true),
+        (
+            Some("--no-color"),
+            vec![("FORCE_COLOR", "1"), ("CLICOLOR_FORCE", "1")],
+            false,
+        ),
+    ] {
+        // Messages go to stderr, the inventory goes to stdout, and help is printed by clap.
+        for (args, stream) in [
+            (vec!["config", "list"], 1),
+            (vec!["status"], 0),
+            (vec!["--help"], 0),
+        ] {
+            let args: Vec<_> = args.into_iter().chain(option).collect();
+            let (output, streams) = captured(dir.path(), &args, &env);
+            assert!(output.status.success(), "{args:?}: {output:?}");
+            assert_eq!(streams[stream], colored, "{args:?}, {env:?}: {output:?}");
+        }
+    }
+}
+
+#[test]
+fn argument_errors_follow_the_color_options() {
+    let dir = TempDir::new().unwrap();
+    for (option, env, colored) in [
+        ("--color", ("NO_COLOR", "1"), true),
+        ("--no-color", ("FORCE_COLOR", "1"), false),
+    ] {
+        let (output, streams) = captured(dir.path(), &[option, "--unknown"], &[env]);
+        assert_eq!(output.status.code(), Some(2));
+        assert_eq!(streams, [false, colored], "{output:?}");
+    }
+    let (output, _) = captured(dir.path(), &["--color", "status", "--no-color"], &[]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("cannot be used with"));
+}
+
+#[test]
+#[cfg(unix)]
+fn argument_errors_are_plain_in_a_file_when_only_stdout_is_a_terminal() {
+    let dir = TempDir::new().unwrap();
+    let pty = nix::pty::openpty(None, None).unwrap();
+    let output = StdCommand::new(assert_cmd::cargo::cargo_bin!("git-wipe"))
+        .current_dir(dir.path())
+        .arg("--unknown")
+        .env("TERM", "xterm-256color")
+        .stdout(std::fs::File::from(pty.slave))
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(!output.stderr.is_empty());
+    assert!(!output.stderr.contains(&0x1b), "{output:?}");
 }
 
 #[test]
@@ -930,7 +1027,7 @@ fn piped_and_redirected_json_stay_compact_even_with_forced_colors() {
         let mut command = StdCommand::new(assert_cmd::cargo::cargo_bin!("git-wipe"));
         command
             .current_dir(dir.path())
-            .args(["config", "set", "checkbusy", "false", "--json"])
+            .args(["config", "set", "checkbusy", "false", "--json", "--color"])
             .env_remove("NO_COLOR")
             .env("FORCE_COLOR", "1")
             .env("CLICOLOR_FORCE", "1");

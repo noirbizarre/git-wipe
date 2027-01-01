@@ -401,7 +401,7 @@ pub fn status_tokens(flags: Flags) -> Vec<&'static str> {
     tokens
 }
 
-/// Style one status token. A no-op once `--no-color` disabled colours globally.
+/// Style one status token. A no-op when stdout is not colored.
 fn style_token(token: &str) -> String {
     let styled = console::style(token);
     match token {

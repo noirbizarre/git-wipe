@@ -287,12 +287,22 @@ dependencies = [
 ]
 
 [[package]]
-name = "console-json"
-version = "0.1.1"
+name = "console-colors"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "42badf50a8092cd878cbad6f873c0509bce8a1acc33a5b24a7e966f1533e4352"
+checksum = "a8a389c7266e3945adc56d51df0d9ca76b25ba29e3e1f5128bbfb26e5bddfe8f"
+dependencies = [
+ "clap",
+]
+
+[[package]]
+name = "console-json"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c5608d16cb842605eb5266dfa2efb76d131f7891a88ed84a68f0fa0d3790f76d"
 dependencies = [
  "console",
+ "console-colors",
  "serde",
  "serde_json",
  "thiserror 2.0.31",
@@ -511,6 +521,7 @@ dependencies = [
  "clap_complete",
  "clap_mangen",
  "console",
+ "console-colors",
  "console-json",
  "ctor",
  "globset",

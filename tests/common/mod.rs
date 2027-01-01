@@ -30,6 +30,10 @@ fn isolate_git_from_the_developer_configuration() {
     unsafe {
         std::env::set_var("GIT_CONFIG_GLOBAL", EMPTY_CONFIG);
         std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+        // `FORCE_COLOR` colors captured output too, which would break text assertions.
+        for key in ["NO_COLOR", "FORCE_COLOR", "CLICOLOR", "CLICOLOR_FORCE"] {
+            std::env::remove_var(key);
+        }
     }
 }
 

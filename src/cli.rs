@@ -3,6 +3,7 @@
 //! Parsed with clap into [`Cli`] and [`ConfigAction`], which `main` dispatches.
 
 use clap::{Args, Parser, Subcommand};
+use console_colors::ColorArgs;
 
 use crate::duration::MinAge;
 use crate::forge::setting::ForgeSetting;
@@ -97,15 +98,13 @@ pub struct Cli {
     /// Output a single JSON document to stdout (implies --yes)
     ///
     /// Human-readable output is suppressed, except --verbose command logs on
-    /// stderr. Piped JSON is compact and uncolored.
+    /// stderr. Piped JSON is compact and uncolored, even with --color.
     #[arg(long, global = true)]
     pub json: bool,
 
-    /// Disable ANSI colours and styling in all output
-    ///
-    /// Also disabled for non-terminals or when NO_COLOR is set.
-    #[arg(long, global = true)]
-    pub no_color: bool,
+    /// The `--color` and `--no-color` options.
+    #[command(flatten)]
+    pub color: ColorArgs,
 
     #[command(subcommand)]
     pub command: Option<Command>,
@@ -381,6 +380,7 @@ variables they receive.")]
 mod tests {
     use super::*;
     use clap::Parser;
+    use console_colors::ColorChoice;
 
     #[test]
     fn explicit_remotes_are_repeatable_without_disabling_local_cleanup() {
@@ -657,7 +657,7 @@ mod tests {
         assert_eq!(cli.min_size, Some("100M".parse().unwrap()));
         assert!(cli.size);
         assert!(cli.json);
-        assert!(cli.no_color);
+        assert_eq!(cli.color.choice(), ColorChoice::Never);
     }
 
     #[test]
@@ -683,7 +683,7 @@ mod tests {
         assert_eq!(cli.min_size, Some("100M".parse().unwrap()));
         assert!(cli.size);
         assert!(cli.json);
-        assert!(cli.no_color);
+        assert_eq!(cli.color.choice(), ColorChoice::Never);
     }
 
     #[test]
@@ -725,8 +725,14 @@ mod tests {
     }
 
     #[test]
-    fn cli_no_color_default_is_false() {
-        assert!(!Cli::parse_from(["git-wipe"]).no_color);
-        assert!(Cli::parse_from(["git-wipe", "--no-color"]).no_color);
+    fn the_environment_decides_on_color_unless_an_option_is_given() {
+        for (args, expected) in [
+            (vec!["git-wipe"], ColorChoice::Auto),
+            (vec!["git-wipe", "--color"], ColorChoice::Always),
+            (vec!["git-wipe", "status", "--no-color"], ColorChoice::Never),
+        ] {
+            assert_eq!(Cli::parse_from(args).color.choice(), expected);
+        }
+        assert!(Cli::try_parse_from(["git-wipe", "--color", "--no-color"]).is_err());
     }
 }

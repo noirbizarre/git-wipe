@@ -37,7 +37,7 @@ mod worktrees;
 use std::process::ExitCode;
 
 use anyhow::{Context, Result};
-use clap::{CommandFactory, FromArgMatches};
+use console_colors::{Stream, detect_stream};
 
 use cli::{Cli, Command, ConfigAction};
 use git::{GitCommandError, GitErrorKind};
@@ -46,12 +46,8 @@ use report::Report;
 fn main() -> ExitCode {
     let cli = parse_cli();
 
-    // Before any `Style` or `Term` is built: `console` caches the colour
-    // decision per stream on first use, so a later call would be a no-op.
-    if cli.no_color {
-        console::set_colors_enabled(false);
-        console::set_colors_enabled_stderr(false);
-    }
+    // Before anything is styled, or the first messages would follow `console`'s own rules.
+    apply_colors_to_console();
 
     let git = git::Git::new(cli.verbose);
     // In JSON mode the document on stdout is the only output.
@@ -90,7 +86,7 @@ fn main() -> ExitCode {
     let result = match &cli.command {
         Some(Command::Setup) => config::Config::interactive_setup(&git, &ui).map(|_| ()),
         Some(Command::Config { action, global }) => {
-            handle_config_command(&git, &ui, json, cli.no_color, *global, action.clone())
+            handle_config_command(&git, &ui, json, *global, action.clone())
         }
         Some(Command::Status { merged, .. }) => handle_status(&git, &ui, &cli, *merged),
         None => handle_clean(&git, &ui, &cli),
@@ -111,23 +107,20 @@ fn main() -> ExitCode {
 }
 
 fn parse_cli() -> Cli {
-    let args: Vec<_> = std::env::args_os().collect();
-    // Clap exits while parsing help, before the parsed runtime color flag exists.
-    // Stop at `--` so positional text cannot accidentally disable styling.
-    let no_color = std::env::var_os("NO_COLOR").is_some()
-        || args
-            .iter()
-            .skip(1)
-            .take_while(|arg| *arg != "--")
-            .any(|arg| arg == "--no-color");
-    let mut command = Cli::command();
-    if no_color {
-        command = command.color(clap::ColorChoice::Never);
-    }
-    let matches = command.get_matches_from(&args);
-    let mut cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
+    // Rather than `Cli::parse()`: it also records `--color` or `--no-color`, so
+    // that help, argument errors, messages and JSON all follow the same choice.
+    let mut cli: Cli = console_colors::parse();
     cli.resolve_analysis_args();
     cli
+}
+
+/// Replace the detection of `console`, which reads fewer variables.
+///
+/// indicatif and choisir style with `console` too, so progress and prompts follow.
+fn apply_colors_to_console() {
+    // Each stream on its own: redirecting one must not change the colors of the other.
+    console::set_colors_enabled(detect_stream(Stream::Stdout).has_color());
+    console::set_colors_enabled_stderr(detect_stream(Stream::Stderr).has_color());
 }
 
 /// Render a user-cancelled run, as text or as a JSON document.
@@ -153,8 +146,7 @@ fn fail(ui: &ui::Ui, cli: &Cli, git: &git::Git, err: &anyhow::Error) {
 /// Printing the document is itself best-effort: a broken pipe here must not
 /// mask the error we are already reporting through the exit code.
 fn emit_fatal_json(cli: &Cli, git: &git::Git, err: &anyhow::Error) {
-    let _ = fatal_document(cli, git, err)
-        .and_then(|document| report::print_json(&document, cli.no_color));
+    let _ = fatal_document(cli, git, err).and_then(|document| report::print_json(&document));
 }
 
 fn fatal_document(cli: &Cli, git: &git::Git, err: &anyhow::Error) -> Result<serde_json::Value> {
@@ -279,7 +271,6 @@ fn handle_config_command(
     git: &git::Git,
     ui: &ui::Ui,
     json: bool,
-    no_color: bool,
     global: bool,
     action: ConfigAction,
 ) -> Result<()> {
@@ -299,7 +290,7 @@ fn handle_config_command(
         ConfigAction::List => {
             let cfg = load_config_report(git, read_scope)?;
             if json {
-                return report::print_json(&cfg, no_color);
+                return report::print_json(&cfg);
             }
             // Branch-only configuration still deserves a summary, without invented protection.
             if cfg.configured || !cfg.branch_protected.is_empty() || !cfg.branch_ignored.is_empty()
@@ -487,15 +478,12 @@ fn handle_config_command(
             }
             let missing = values.is_empty();
             if json {
-                report::print_json(
-                    &serde_json::json!({
-                        "status": if missing { "missing" } else { "success" },
-                        "action": "get", "target": key,
-                        "scope": if global { "global" } else { "effective" },
-                        "values": values,
-                    }),
-                    no_color,
-                )?;
+                report::print_json(&serde_json::json!({
+                    "status": if missing { "missing" } else { "success" },
+                    "action": "get", "target": key,
+                    "scope": if global { "global" } else { "effective" },
+                    "values": values,
+                }))?;
             } else {
                 use std::io::Write;
                 let mut stdout = std::io::stdout().lock();
@@ -511,7 +499,7 @@ fn handle_config_command(
     };
     result?;
     if json && let Some(response) = response {
-        report::print_json(&response, no_color)?;
+        report::print_json(&response)?;
     }
     Ok(())
 }
@@ -611,7 +599,7 @@ fn handle_status(git: &git::Git, ui: &ui::Ui, cli: &Cli, merged_only: bool) -> R
     let rows = status::filter_rows(scan.rows, opts);
 
     if cli.json {
-        return report::print_json(&status::to_report(&rows, scan.warnings), cli.no_color);
+        return report::print_json(&status::to_report(&rows, scan.warnings));
     }
     status::render(ui, &rows, total > 0);
     Ok(())
@@ -674,7 +662,7 @@ fn handle_clean(git: &git::Git, ui: &ui::Ui, cli: &Cli) -> Result<()> {
     let report = cleaner::run(git, &cfg, ui, &opts)?;
 
     if cli.json {
-        report::print_json(&report, cli.no_color)?;
+        report::print_json(&report)?;
     }
 
     Ok(())
