@@ -42,7 +42,7 @@ postinstall = [
 # --- Everyday ---------------------------------------------------------------
 [tasks.default]
 description = "Run format, lint, build and test"
-depends = ["format", "lint", "lint:actions", "lint:md", "build", "test"]
+depends = ["format", "lint", "lint:actions", "lint:md", "build", "test", "test:doc"]
 
 [tasks.build]
 description = "Build the project"
@@ -66,6 +66,10 @@ outputs = [
 description = "Run tests (accepts nextest selectors)"
 raw_args = true
 run = "cargo nextest run --locked"
+
+[tasks."test:doc"]
+description = "Run the documentation tests, which nextest does not run"
+run = "cargo test --doc --locked"
 
 [tasks.cover]
 description = "Run tests with coverage"
@@ -102,15 +106,9 @@ tools = { rumdl = "0.4.5" }
 # The shared rumdl config excludes the generated root CHANGELOG.md.
 run = "rumdl check ."
 
-[tasks.snapshots]
-description = "Review and update insta snapshots interactively"
-# cargo-insta is declared here as only used once by this task
-tools = { "cargo:cargo-insta" = "latest" }
-run = "cargo insta review"
-
 [tasks.check]
 description = "Run every check that does not modify the working tree"
-depends = ["format:check", "lint", "lint:actions", "lint:md", "spell", "test"]
+depends = ["format:check", "lint", "lint:actions", "lint:md", "spell", "test", "test:doc"]
 
 [tasks.ci]
 description = "Run the comprehensive local checks (CI also covers other platforms and the release setup)"
