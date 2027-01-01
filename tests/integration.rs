@@ -2425,14 +2425,19 @@ fn configuring_remotes_preserves_an_inherited_disable_until_explicitly_enabled()
 
 #[test]
 fn remote_help_explains_that_deletions_happen_on_remote_repositories() {
-    Command::cargo_bin("git-wipe")
+    let output = Command::cargo_bin("git-wipe")
         .unwrap()
         .arg("--help")
-        .assert()
-        .success()
-        .stdout(predicate::str::contains(
-            "Deletes branches on remote repositories",
-        ));
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    // Help is wrapped, so a line break can fall anywhere in the sentence.
+    let help = String::from_utf8(output.stdout).unwrap();
+    let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        help.contains("Deletes branches on remote repositories"),
+        "{help}"
+    );
 }
 
 #[test]

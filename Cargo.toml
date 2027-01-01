@@ -97,7 +97,7 @@ strip = true
 [dependencies]
 anyhow = "1"
 choisir = "0.7"
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", features = ["derive", "wrap_help"] }
 console = "0.16"
 # Decides when the output is colored. Keep it on the version that `console-json` and
 # `miette-console` use: Cargo would otherwise build two, and JSON and error reports
@@ -127,7 +127,7 @@ rustix = { version = "1", features = ["process"] }
 # derive the man pages and completions, so their dependencies are needed here
 # too.
 anyhow = "1"
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", features = ["derive", "wrap_help"] }
 clap_complete = "4"
 clap_mangen = "0.3"
 console-colors = { version = "0.3", features = ["clap"] }
