@@ -19,6 +19,26 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 > `wipe.deleteWorktree` replaces the removed `worktrunk` entry.
 > Run `git wipe config list` to review the result before cleanup.
 
+## [0.12.0](https://github.com/noirbizarre/git-wipe/compare/0.11.0..0.12.0) - 2027-01-01
+
+### 💫 Features
+
+- **cli** Use console-colors to decide when output is colored - ([3b70882](https://github.com/noirbizarre/git-wipe/commit/3b708827e9ad3f413b220ae8952c37bf87e6ebb8))
+- **ui** Report fatal errors with miette-console - ([d64a947](https://github.com/noirbizarre/git-wipe/commit/d64a94722906d063ab2a26b845d049ef0e3642d5))
+
+### 🐛 Bug Fixes
+
+- **cli** Wrap the help, use the template colors and remove blank lines - ([ea9661d](https://github.com/noirbizarre/git-wipe/commit/ea9661dbafbe975977a02e885e4be376443afb1d))
+
+### 🏗️ Build
+
+- **deps** Update choisir to 0.7 - ([f0afb65](https://github.com/noirbizarre/git-wipe/commit/f0afb65c030fce8ce2b84db657cc9eb745dec073))
+- **deps** Update choisir to 0.6, the locked crates and the mise tools - ([1f6d9f7](https://github.com/noirbizarre/git-wipe/commit/1f6d9f7e71be7b87b7556d69024f3674f9869422))
+
+### Tpl
+
+- Render rust at main - ([e11bb8b](https://github.com/noirbizarre/git-wipe/commit/e11bb8bd49429b977ce1f6288b8cd2d69a81dfc8))
+
 ## [0.11.0](https://github.com/noirbizarre/git-wipe/compare/0.10.1..0.11.0) - 2026-12-30
 
 ### 🐛 Bug Fixes
