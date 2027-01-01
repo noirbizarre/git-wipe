@@ -18,20 +18,14 @@ use crate::size::Size;
 
 /// Serialize `value` to stdout as a single JSON document.
 ///
-/// Pretty-printed with supported colors on a terminal and compact otherwise
-/// (a pipe or a file, where one line per document is friendlier to consumers).
-/// A trailing newline is always written.
-pub fn print_json<T: Serialize>(value: &T, no_color: bool) -> Result<()> {
+/// `console-json` owns the presentation: pretty and colored on a terminal,
+/// compact and uncolored in a pipe or a file. It leaves the trailing newline and
+/// the flush to its caller.
+pub fn print_json<T: Serialize>(value: &T) -> Result<()> {
     // Stdout's reentrant lock keeps the document and its terminator together
     // even though the shared renderer also locks stdout internally.
     let mut out = io::stdout().lock();
-    let options = if no_color {
-        // The explicit CLI override must also win over FORCE_COLOR.
-        console_json::JsonOptions::default().color(console_json::ColorMode::Never)
-    } else {
-        console_json::JsonOptions::default()
-    };
-    console_json::write_json_stdout_with_options(value, options)?;
+    console_json::write_json_stdout(value)?;
     out.write_all(b"\n")?;
     out.flush()?;
     Ok(())
@@ -611,7 +605,7 @@ mod tests {
             }
         }
 
-        let error = print_json(&Fails, true).unwrap_err();
+        let error = print_json(&Fails).unwrap_err();
         let source = error
             .chain()
             .find_map(|source| source.downcast_ref::<serde_json::Error>())
@@ -624,37 +618,30 @@ mod tests {
     fn print_json_writes_a_document_to_stdout() {
         // stdout is captured by the test harness and is not a terminal here,
         // so this exercises the compact branch.
-        print_json(
-            &Report::new(true, Effort::default(), MinAge::default(), 1),
-            false,
-        )
-        .unwrap();
-        print_json(
-            &ConfigReport {
-                configured: false,
-                protected: Vec::new(),
-                ignore: Vec::new(),
-                remotes: None,
-                no_remote: None,
-                ignore_locks: None,
-                check_busy: None,
-                branch_protected: Vec::new(),
-                branch_ignored: Vec::new(),
-                delete_worktree: None,
-                delete_branch: None,
-                before_delete_worktree: None,
-                after_delete_worktree: None,
-                before_delete_branch: None,
-                after_delete_branch: None,
-                forge: None,
-                forge_repos: None,
-                effort: None,
-                min_age: None,
-                min_size: None,
-                jobs: None,
-            },
-            false,
-        )
+        print_json(&Report::new(true, Effort::default(), MinAge::default(), 1)).unwrap();
+        print_json(&ConfigReport {
+            configured: false,
+            protected: Vec::new(),
+            ignore: Vec::new(),
+            remotes: None,
+            no_remote: None,
+            ignore_locks: None,
+            check_busy: None,
+            branch_protected: Vec::new(),
+            branch_ignored: Vec::new(),
+            delete_worktree: None,
+            delete_branch: None,
+            before_delete_worktree: None,
+            after_delete_worktree: None,
+            before_delete_branch: None,
+            after_delete_branch: None,
+            forge: None,
+            forge_repos: None,
+            effort: None,
+            min_age: None,
+            min_size: None,
+            jobs: None,
+        })
         .unwrap();
     }
 

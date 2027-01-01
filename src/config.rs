@@ -67,9 +67,14 @@ pub fn validate_value(key: &str, value: &str) -> Result<()> {
     match key.to_ascii_lowercase().as_str() {
         "protected" | "ignore" => {
             // Compile with the runtime filter's parser so accepted writes remain consumable.
-            crate::branches::build_matcher(&[value.to_string()]).context(
-                "invalid branch glob; correct unmatched brackets, braces or escapes before saving",
-            )?;
+            crate::branches::build_matcher(&[value.to_string()]).map_err(|err| {
+                Message::new("invalid branch glob")
+                    .help(
+                        "; ",
+                        "correct unmatched brackets, braces or escapes before saving",
+                    )
+                    .context(err)
+            })?;
         }
         "remote" => {}
         "deleteworktree" | "deletebranch" => {
@@ -154,7 +159,10 @@ pub fn normalize_key(key: &str) -> Result<String> {
         }
         return Err(Message::new("unknown branch key ")
             .value(key)
-            .text("; use branch.<name>.wipe-protected or branch.<name>.wipe-ignored")
+            .help(
+                "; ",
+                "use branch.<name>.wipe-protected or branch.<name>.wipe-ignored",
+            )
             .into());
     }
     let short = lower.strip_prefix("wipe.").unwrap_or(&lower);
@@ -182,7 +190,7 @@ pub fn normalize_key(key: &str) -> Result<String> {
         ),
         Message::new("unknown configuration key ")
             .value(key)
-            .text("; see `git wipe config set --help`")
+            .help("; ", "see `git wipe config set --help`")
     );
     Ok(format!("wipe.{short}"))
 }
@@ -543,9 +551,11 @@ impl Config {
 
     fn collect_setup(git: &Git, ui: &Ui, persist: bool) -> Result<Self> {
         // Rebuilding from defaults after a load failure would discard unrelated settings.
-        let existing = Self::try_load(git).context(
-            "cannot run setup with invalid configuration; fix the reported key with `git wipe config set <key> <value>` or `git config --show-origin --get-all <key>` first",
-        )?;
+        let existing = Self::try_load(git).map_err(|err| {
+            Message::new("cannot run setup with invalid configuration")
+                .help("; ", "fix the reported key with `git wipe config set <key> <value>` or `git config --show-origin --get-all <key>` first")
+                .context(err)
+        })?;
         // Inherited preferences alone do not make this a reconfiguration.
         let configured = match &existing {
             Some(config) => config.has_protection(git)?,

@@ -286,6 +286,11 @@ impl Ui {
         ));
     }
 
+    /// Print the report of an error that stops the run.
+    pub fn fatal(&self, err: &anyhow::Error) {
+        self.write_line(&crate::fatal::render(err));
+    }
+
     /// Render a failed git operation with a friendly classification.
     ///
     /// Emits a single coloured line whose prefix is chosen from the

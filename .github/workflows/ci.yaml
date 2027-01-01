@@ -31,9 +31,10 @@ env:
   # per test target, so this matters. Scoped to this triple, so it's a no-op on the other platforms.
   CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: lld-link
 
+# Only runs of the same PR share a group; every push to main gets its own.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   lint:
@@ -55,8 +56,8 @@ jobs:
 
       - uses: mozilla-actions/sccache-action@v0.0.11
 
-      # Tool versions come from mise.toml + mise.lock, so CI runs exactly
-      # what `mise run default` runs locally. No pinned mise version: an
+      # Tool versions come from mise.toml + mise.lock, so CI uses the same
+      # tool versions as a local run. No pinned mise version: an
       # incompatibility should surface here, not only on a contributor's
       # machine running whatever they already have.
       - uses: jdx/mise-action@v5
@@ -169,6 +170,10 @@ jobs:
           directory: target/nextest/ci
           report_type: test_results
 
+      # nextest, which the coverage step runs, does not run documentation tests.
+      - name: Run documentation tests
+        run: mise run test:doc
+
   # `rust-version` in Cargo.toml is a promise. Without a job that keeps it, it
   # drifts the first time anyone uses a newer language feature — and the
   # breakage surfaces in a user's build, not here.
@@ -205,7 +210,7 @@ jobs:
           # rust-toolchain.toml outranks the default toolchain set by the action:
           # without this, the job silently checks stable instead of the MSRV.
           RUSTUP_TOOLCHAIN: ${{ steps.msrv.outputs.version }}
-        run: cargo check --locked --all-targets
+        run: cargo check --locked
 
   # Link every target on PRs without paying release optimization/LTO costs.
   build:

@@ -18,6 +18,7 @@ mod cleaner;
 mod cli;
 mod config;
 mod duration;
+mod fatal;
 mod forge;
 mod git;
 mod message;
@@ -37,21 +38,17 @@ mod worktrees;
 use std::process::ExitCode;
 
 use anyhow::{Context, Result};
-use clap::{CommandFactory, FromArgMatches};
+use console_colors::{Stream, detect_stream};
 
 use cli::{Cli, Command, ConfigAction};
-use git::{GitCommandError, GitErrorKind};
+use message::Message;
 use report::Report;
 
 fn main() -> ExitCode {
     let cli = parse_cli();
 
-    // Before any `Style` or `Term` is built: `console` caches the colour
-    // decision per stream on first use, so a later call would be a no-op.
-    if cli.no_color {
-        console::set_colors_enabled(false);
-        console::set_colors_enabled_stderr(false);
-    }
+    // Before anything is styled, or the first messages would follow `console`'s own rules.
+    apply_colors_to_console();
 
     let git = git::Git::new(cli.verbose);
     // In JSON mode the document on stdout is the only output.
@@ -69,14 +66,10 @@ fn main() -> ExitCode {
     } {
         Ok(true) => {}
         Ok(false) => {
-            let err = anyhow::anyhow!(
-                "Not a git repository (or any of the parent directories). Run git wipe from inside a repository."
-            );
-            if cli.json {
-                emit_fatal_json(&cli, &git, &err);
-            } else {
-                ui.error(&err.to_string());
-            }
+            let err = Message::new("Not a git repository (or any of the parent directories)")
+                .help(". ", "Run git wipe from inside a repository.")
+                .into();
+            fail(&ui, &cli, &git, &err);
             return ExitCode::FAILURE;
         }
         Err(err) => {
@@ -90,7 +83,7 @@ fn main() -> ExitCode {
     let result = match &cli.command {
         Some(Command::Setup) => config::Config::interactive_setup(&git, &ui).map(|_| ()),
         Some(Command::Config { action, global }) => {
-            handle_config_command(&git, &ui, json, cli.no_color, *global, action.clone())
+            handle_config_command(&git, &ui, json, *global, action.clone())
         }
         Some(Command::Status { merged, .. }) => handle_status(&git, &ui, &cli, *merged),
         None => handle_clean(&git, &ui, &cli),
@@ -111,23 +104,20 @@ fn main() -> ExitCode {
 }
 
 fn parse_cli() -> Cli {
-    let args: Vec<_> = std::env::args_os().collect();
-    // Clap exits while parsing help, before the parsed runtime color flag exists.
-    // Stop at `--` so positional text cannot accidentally disable styling.
-    let no_color = std::env::var_os("NO_COLOR").is_some()
-        || args
-            .iter()
-            .skip(1)
-            .take_while(|arg| *arg != "--")
-            .any(|arg| arg == "--no-color");
-    let mut command = Cli::command();
-    if no_color {
-        command = command.color(clap::ColorChoice::Never);
-    }
-    let matches = command.get_matches_from(&args);
-    let mut cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
+    // Rather than `Cli::parse()`: it also records `--color` or `--no-color`, so
+    // that help, argument errors, messages and JSON all follow the same choice.
+    let mut cli: Cli = console_colors::parse();
     cli.resolve_analysis_args();
     cli
+}
+
+/// Replace the detection of `console`, which reads fewer variables.
+///
+/// indicatif and choisir style with `console` too, so progress and prompts follow.
+fn apply_colors_to_console() {
+    // Each stream on its own: redirecting one must not change the colors of the other.
+    console::set_colors_enabled(detect_stream(Stream::Stdout).has_color());
+    console::set_colors_enabled_stderr(detect_stream(Stream::Stderr).has_color());
 }
 
 /// Render a user-cancelled run, as text or as a JSON document.
@@ -144,7 +134,7 @@ fn fail(ui: &ui::Ui, cli: &Cli, git: &git::Git, err: &anyhow::Error) {
     if cli.json {
         emit_fatal_json(cli, git, err);
     } else {
-        report_error(ui, err);
+        ui.fatal(err);
     }
 }
 
@@ -153,8 +143,7 @@ fn fail(ui: &ui::Ui, cli: &Cli, git: &git::Git, err: &anyhow::Error) {
 /// Printing the document is itself best-effort: a broken pipe here must not
 /// mask the error we are already reporting through the exit code.
 fn emit_fatal_json(cli: &Cli, git: &git::Git, err: &anyhow::Error) {
-    let _ = fatal_document(cli, git, err)
-        .and_then(|document| report::print_json(&document, cli.no_color));
+    let _ = fatal_document(cli, git, err).and_then(|document| report::print_json(&document));
 }
 
 fn fatal_document(cli: &Cli, git: &git::Git, err: &anyhow::Error) -> Result<serde_json::Value> {
@@ -231,45 +220,6 @@ fn is_cancelled(err: &anyhow::Error) -> bool {
     })
 }
 
-/// Render an `anyhow::Error` chain using the same UI styling as the rest of
-/// the CLI, without ever printing a Rust stack backtrace.
-///
-/// When the root cause is a [`GitCommandError`] classified as a network or
-/// auth failure, the headline gets a matching prefix so users can tell at a
-/// glance "this is my network, not a bug". The classification itself is the
-/// [`GitErrorKind`] computed once when the command fails, which
-/// [`ui::Ui::report_failure`] reads too, so every failure path agrees on *what*
-/// went wrong. The wording differs on purpose: `report_failure` words a
-/// per-item failure ("cannot delete x"), whereas this renders a fatal error
-/// that has no target, and forge errors ([`forge::ForgeError`]) read as the
-/// tail of a warning sentence, hence their lower case.
-fn report_error(ui: &ui::Ui, err: &anyhow::Error) {
-    let headline = match err.downcast_ref::<GitCommandError>().map(|gerr| gerr.kind) {
-        Some(GitErrorKind::Network) => {
-            format!("Network error: {}", short_cause(err))
-        }
-        Some(GitErrorKind::Auth) => {
-            format!("Authentication error: {}", short_cause(err))
-        }
-        _ => message::terminal_error(err.as_ref()),
-    };
-
-    ui.error(&headline);
-
-    // Print the rest of the causal chain (skipping the headline we already
-    // rendered). Each cause is dimmed for readability.
-    for cause in err.chain().skip(1) {
-        ui.muted(&format!("  caused by: {}", message::terminal_error(cause)));
-    }
-}
-
-/// Short, single-line cause of a git failure, when the error is one.
-fn short_cause(err: &anyhow::Error) -> String {
-    err.downcast_ref::<GitCommandError>()
-        .map(|gerr| gerr.short_cause().to_string())
-        .unwrap_or_else(|| err.to_string())
-}
-
 /// Missing lookups exit unsuccessfully without being rendered as fatal failures.
 #[derive(Debug, thiserror::Error)]
 #[error("configuration key is not present")]
@@ -279,7 +229,6 @@ fn handle_config_command(
     git: &git::Git,
     ui: &ui::Ui,
     json: bool,
-    no_color: bool,
     global: bool,
     action: ConfigAction,
 ) -> Result<()> {
@@ -299,7 +248,7 @@ fn handle_config_command(
         ConfigAction::List => {
             let cfg = load_config_report(git, read_scope)?;
             if json {
-                return report::print_json(&cfg, no_color);
+                return report::print_json(&cfg);
             }
             // Branch-only configuration still deserves a summary, without invented protection.
             if cfg.configured || !cfg.branch_protected.is_empty() || !cfg.branch_ignored.is_empty()
@@ -487,15 +436,12 @@ fn handle_config_command(
             }
             let missing = values.is_empty();
             if json {
-                report::print_json(
-                    &serde_json::json!({
-                        "status": if missing { "missing" } else { "success" },
-                        "action": "get", "target": key,
-                        "scope": if global { "global" } else { "effective" },
-                        "values": values,
-                    }),
-                    no_color,
-                )?;
+                report::print_json(&serde_json::json!({
+                    "status": if missing { "missing" } else { "success" },
+                    "action": "get", "target": key,
+                    "scope": if global { "global" } else { "effective" },
+                    "values": values,
+                }))?;
             } else {
                 use std::io::Write;
                 let mut stdout = std::io::stdout().lock();
@@ -511,7 +457,7 @@ fn handle_config_command(
     };
     result?;
     if json && let Some(response) = response {
-        report::print_json(&response, no_color)?;
+        report::print_json(&response)?;
     }
     Ok(())
 }
@@ -611,7 +557,7 @@ fn handle_status(git: &git::Git, ui: &ui::Ui, cli: &Cli, merged_only: bool) -> R
     let rows = status::filter_rows(scan.rows, opts);
 
     if cli.json {
-        return report::print_json(&status::to_report(&rows, scan.warnings), cli.no_color);
+        return report::print_json(&status::to_report(&rows, scan.warnings));
     }
     status::render(ui, &rows, total > 0);
     Ok(())
@@ -622,9 +568,9 @@ fn handle_clean(git: &git::Git, ui: &ui::Ui, cli: &Cli) -> Result<()> {
     // rather than inventing a configuration.
     let cfg = if cli.json {
         config::load_configured(git)?.ok_or_else(|| {
-            anyhow::anyhow!(
-                "git-wipe is not configured in this repository. \
-                 Run `git wipe setup` interactively to complete the setup wizard."
+            Message::new("git-wipe is not configured in this repository").help(
+                ". ",
+                "Run `git wipe setup` interactively to complete the setup wizard.",
             )
         })?
     } else if cli.dry_run {
@@ -674,7 +620,7 @@ fn handle_clean(git: &git::Git, ui: &ui::Ui, cli: &Cli) -> Result<()> {
     let report = cleaner::run(git, &cfg, ui, &opts)?;
 
     if cli.json {
-        report::print_json(&report, cli.no_color)?;
+        report::print_json(&report)?;
     }
 
     Ok(())
@@ -897,40 +843,6 @@ mod tests {
     }
 
     #[test]
-    fn report_error_runs_for_network_kind() {
-        let ui = ui::Ui::new();
-        report_error(
-            &ui,
-            &git_err(
-                GitErrorKind::Network,
-                "ssh: connect to host github.com port 22: No route to host",
-            ),
-        );
-    }
-
-    #[test]
-    fn report_error_runs_for_auth_kind() {
-        let ui = ui::Ui::new();
-        report_error(
-            &ui,
-            &git_err(GitErrorKind::Auth, "Permission denied (publickey)."),
-        );
-    }
-
-    #[test]
-    fn report_error_runs_for_other_kind() {
-        let ui = ui::Ui::new();
-        report_error(&ui, &git_err(GitErrorKind::Other, "fatal: bad refspec"));
-    }
-
-    #[test]
-    fn report_error_runs_for_plain_anyhow() {
-        let ui = ui::Ui::new();
-        let err = anyhow::anyhow!("top").context("inner").context("outer");
-        report_error(&ui, &err);
-    }
-
-    #[test]
     fn is_cancelled_detects_interrupted_io_error() {
         let err = anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::Interrupted));
         assert!(is_cancelled(&err));
@@ -964,7 +876,7 @@ mod tests {
     fn fail_renders_text_or_json_without_panicking() {
         let ui = ui::Ui::new();
         let err = git_err(GitErrorKind::Auth, "fatal: Authentication failed");
-        // Text mode: goes through report_error on stderr.
+        // Text mode: goes through `fatal::render` on stderr.
         let git = git::Git::new(false);
         fail(&ui, &Cli::parse_from(["git-wipe"]), &git, &err);
         // JSON mode: an error document on stdout.

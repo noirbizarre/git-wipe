@@ -264,15 +264,34 @@ Three caveats worth knowing:
 Branches matched by `wipe.ignore` are not listed: git-wipe treats them as
 non-existent everywhere else.
 
-`--json` emits the same inventory as a document (see below), and `--no-color`
-disables ANSI styling in every command.
+`--json` emits the same inventory as a document (see below).
+
+### Colors
+
+By default, each output is colored when it goes to a terminal that supports colors.
+Use `--color` to always color the output of a command, for example to page it, or `--no-color` to never color it:
+
+```sh
+git wipe status --color | less -R
+```
+
+Environment variables change the default for every command. The first one that applies decides,
+and an empty variable is ignored:
+
+1. `NO_COLOR` disables colors.
+2. `FORCE_COLOR` enables colors, including in pipes and files. `0` and `false` disable them.
+3. `CLICOLOR_FORCE` enables colors in the same way, unless it is `0`.
+4. `CLICOLOR=0` disables colors.
+
+If your environment sets `FORCE_COLOR`, pass `--no-color` or `--json` in scripts that read the output of `git wipe status`.
+The [`console-colors` rules](https://github.com/noirbizarre/console-colors/blob/0.3.0/README.md#precedence) have the details.
 
 ### JSON output
 
 `--json` prints a single document to stdout describing what was detected and done.
 Human-readable logs are suppressed, except that `--verbose` still prints command logs to stderr.
 Output is formatted and colored on supported terminals, compact and uncolored when piped.
-Use `NO_COLOR` or `--no-color` to disable colors.
+[Color options and variables](#colors) apply on terminals only: piped JSON is never colored.
 
 ```sh
 git wipe --json | jq '.summary'

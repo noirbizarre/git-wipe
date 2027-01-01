@@ -2,18 +2,23 @@
 //!
 //! Parsed with clap into [`Cli`] and [`ConfigAction`], which `main` dispatches.
 
+use clap::builder::styling::{AnsiColor, Effects, Styles};
 use clap::{Args, Parser, Subcommand};
+use console_colors::ColorArgs;
 
 use crate::duration::MinAge;
 use crate::forge::setting::ForgeSetting;
 use crate::size::Size;
 
-// Share the palette with subcommands and generated help without a runtime UI dependency.
-const HELP_STYLES: clap::builder::Styles = clap::builder::Styles::styled()
-    .header(clap::builder::styling::AnsiColor::Cyan.on_default().bold())
-    .usage(clap::builder::styling::AnsiColor::Cyan.on_default().bold())
-    .literal(clap::builder::styling::AnsiColor::Cyan.on_default())
-    .placeholder(clap::builder::styling::Style::new().dimmed());
+/// The colours of `--help`. Clap's defaults are only bold and underlined.
+///
+/// ANSI palette colours rather than RGB, so they follow the terminal's theme.
+/// Errors keep clap's own colours.
+const STYLES: Styles = Styles::styled()
+    .header(AnsiColor::Yellow.on_default().effects(Effects::BOLD))
+    .usage(AnsiColor::Yellow.on_default().effects(Effects::BOLD))
+    .literal(AnsiColor::Cyan.on_default().effects(Effects::BOLD))
+    .placeholder(AnsiColor::Magenta.on_default());
 
 /// Wipe out merged local branches and worktrees.
 ///
@@ -23,8 +28,19 @@ const HELP_STYLES: clap::builder::Styles = clap::builder::Styles::styled()
 ///
 /// On first run, an interactive setup wizard stores preferences in the
 /// git config `[wipe]` section.
+///
+/// With --json, human-readable output is suppressed, except --verbose command
+/// logs on stderr. Piped JSON is compact and uncolored, even with --color.
 #[derive(Parser, Debug)]
-#[command(name = "git-wipe", version, about, long_about, styles = HELP_STYLES)]
+#[command(
+    name = "git-wipe",
+    version,
+    about,
+    long_about,
+    styles = STYLES,
+    // `wrap_help` follows the terminal's width; very long lines are hard to read.
+    max_term_width = 100,
+)]
 pub struct Cli {
     /// Skip all confirmation prompts (auto-confirm deletions)
     #[arg(short = 'y', long)]
@@ -95,17 +111,14 @@ pub struct Cli {
     pub analysis: AnalysisArgs,
 
     /// Output a single JSON document to stdout (implies --yes)
-    ///
-    /// Human-readable output is suppressed, except --verbose command logs on
-    /// stderr. Piped JSON is compact and uncolored.
+    // One line only: a longer description of a global option makes clap put a blank
+    // line between all the options of every subcommand.
     #[arg(long, global = true)]
     pub json: bool,
 
-    /// Disable ANSI colours and styling in all output
-    ///
-    /// Also disabled for non-terminals or when NO_COLOR is set.
-    #[arg(long, global = true)]
-    pub no_color: bool,
+    /// The `--color` and `--no-color` options.
+    #[command(flatten)]
+    pub color: ColorArgs,
 
     #[command(subcommand)]
     pub command: Option<Command>,
@@ -121,15 +134,11 @@ pub struct AnalysisArgs {
     /// How thorough merge detection should be (default: 2)
     ///
     /// Levels are cumulative:
-    ///
     /// 1: ancestor merges only (`git branch --merged`), fastest.
-    ///
     /// 2: adds cherry-pick, tree SHA and empty diff detection.
-    ///
-    /// 3: adds patch-id, simulated merge and squash patch-id detection,
-    /// the most thorough but noticeably slower.
-    ///
-    #[arg(long, value_name = "LEVEL", value_parser = clap::value_parser!(u8).range(1..=3))]
+    /// 3: adds patch-id, simulated merge and squash patch-id detection, the slowest.
+    // Verbatim, because clap would join the levels into one paragraph.
+    #[arg(long, verbatim_doc_comment, value_name = "LEVEL", value_parser = clap::value_parser!(u8).range(1..=3))]
     pub effort: Option<u8>,
 
     /// Skip worktrees changed less than this long ago (default: 0s)
@@ -174,7 +183,6 @@ pub struct AnalysisArgs {
     ///
     /// Fetching, pulling, deleting branches and removing worktrees always run
     /// serially. `--verbose` forces 1 so the echoed commands stay in order.
-    ///
     #[arg(short = 'j', long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
     pub jobs: Option<u32>,
 
@@ -326,10 +334,8 @@ pub enum ConfigAction {
     List,
 
     /// Replace a configuration value in the selected scope
-    ///
-    /// Short keys refer to wipe.<key>; full wipe keys and per-branch wipe flags
-    /// are also accepted. Without --global, writes target repository-local config.
-    /// List replacement does not erase values inherited from other scopes.
+    // The details are in `after_help`: a longer description here would make clap put a
+    // blank line between all the options.
     #[command(after_help = "Examples:
   git wipe config set --global effort 3
   git wipe config get --global effort
@@ -349,12 +355,17 @@ pub enum ConfigAction {
   git wipe config unset branch.topic.wipe-ignored
 
 List keys: protected, ignore, remote, forgerepo.
-Other keys: deleteWorktree, deleteBranch, beforeDeleteWorktree,
-afterDeleteWorktree, beforeDeleteBranch, afterDeleteBranch, noRemote,
-ignoreLocks, checkBusy, effort, minAge, minSize, jobs, forge.
-Key names are not case-sensitive. Remote edits do not enable deletion; set
-noRemote false explicitly. deleteWorktree, deleteBranch and the before/after hooks hold shell commands; see the README for the GIT_WIPE_*
-variables they receive.")]
+Other keys: deleteWorktree, deleteBranch, beforeDeleteWorktree, afterDeleteWorktree, \
+beforeDeleteBranch, afterDeleteBranch, noRemote, ignoreLocks, checkBusy, effort, minAge, \
+minSize, jobs, forge.
+
+Short keys refer to wipe.<key>; full wipe keys and per-branch wipe flags are also accepted. \
+Key names are not case-sensitive. Without --global, writes target repository-local config. \
+List replacement does not erase values inherited from other scopes.
+
+Remote edits do not enable deletion; set noRemote false explicitly. deleteWorktree, \
+deleteBranch and the before/after hooks hold shell commands; see the README for the \
+GIT_WIPE_* variables they receive.")]
     Set {
         /// Configuration key (e.g. effort, wipe.effort, branch.main.wipe-protected)
         key: String,
@@ -381,6 +392,7 @@ variables they receive.")]
 mod tests {
     use super::*;
     use clap::Parser;
+    use console_colors::ColorChoice;
 
     #[test]
     fn explicit_remotes_are_repeatable_without_disabling_local_cleanup() {
@@ -657,7 +669,7 @@ mod tests {
         assert_eq!(cli.min_size, Some("100M".parse().unwrap()));
         assert!(cli.size);
         assert!(cli.json);
-        assert!(cli.no_color);
+        assert_eq!(cli.color.choice(), ColorChoice::Never);
     }
 
     #[test]
@@ -683,7 +695,7 @@ mod tests {
         assert_eq!(cli.min_size, Some("100M".parse().unwrap()));
         assert!(cli.size);
         assert!(cli.json);
-        assert!(cli.no_color);
+        assert_eq!(cli.color.choice(), ColorChoice::Never);
     }
 
     #[test]
@@ -725,8 +737,42 @@ mod tests {
     }
 
     #[test]
-    fn cli_no_color_default_is_false() {
-        assert!(!Cli::parse_from(["git-wipe"]).no_color);
-        assert!(Cli::parse_from(["git-wipe", "--no-color"]).no_color);
+    fn the_environment_decides_on_color_unless_an_option_is_given() {
+        for (args, expected) in [
+            (vec!["git-wipe"], ColorChoice::Auto),
+            (vec!["git-wipe", "--color"], ColorChoice::Always),
+            (vec!["git-wipe", "status", "--no-color"], ColorChoice::Never),
+        ] {
+            assert_eq!(Cli::parse_from(args).color.choice(), expected);
+        }
+        assert!(Cli::try_parse_from(["git-wipe", "--color", "--no-color"]).is_err());
+    }
+
+    #[test]
+    fn help_without_long_descriptions_has_no_blank_line_between_options() {
+        for path in [
+            vec!["setup"],
+            vec!["config"],
+            vec!["config", "list"],
+            vec!["config", "set"],
+            vec!["config", "get"],
+        ] {
+            let args = ["git-wipe"].into_iter().chain(path).chain(["--help"]);
+            let help = Cli::try_parse_from(args).unwrap_err().to_string();
+            let options = help.split_once("\nOptions:\n").unwrap().1;
+            let (options, _) = options.split_once("\n\n").unwrap_or((options, ""));
+            assert!(options.contains("--json"), "{help}");
+            assert!(options.contains("--help"), "{help}");
+        }
+    }
+
+    #[test]
+    fn help_lines_are_wrapped_for_reading() {
+        for args in [["git-wipe", "--help"], ["git-wipe", "-h"]] {
+            let help = Cli::try_parse_from(args).unwrap_err().to_string();
+            for line in help.lines() {
+                assert!(line.chars().count() <= 100, "{line}");
+            }
+        }
     }
 }
