@@ -96,7 +96,7 @@ strip = true
 
 [dependencies]
 anyhow = "1"
-choisir = "0.6"
+choisir = "0.7"
 clap = { version = "4", features = ["derive"] }
 console = "0.16"
 # Decides when the output is colored. Keep it on the version that `console-json` and
