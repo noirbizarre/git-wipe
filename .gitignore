@@ -7,9 +7,6 @@ lcov.info
 junit.xml
 *.profraw
 
-# Pending insta snapshots — review with `mise run snapshots`, never commit.
-*.snap.new
-
 # Zensical documentation build output
 site/
 

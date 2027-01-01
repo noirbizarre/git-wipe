@@ -94,31 +94,25 @@ strip = true
 # favour of the project if `git tpl update` ever touches it.
 
 [dependencies]
-# Errors & diagnostics. `thiserror` for typed errors inside the library,
-# `miette` to render them at the binary edge.
+# Errors & diagnostics. `thiserror` for typed errors, `miette` for the help
+# and codes they carry.
 thiserror = "2"
-miette = { version = "7", features = ["fancy"] }
+miette = "7"
 
 # CLI
 clap = { version = "4", features = ["derive", "env", "wrap_help"] }
-console = "0.16"
-demand = "2"
-
-# Configuration & serialisation
-serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["preserve_order"] }
+# Renders the diagnostics in the terminal, in place of miette's `fancy` feature.
+miette-console = "0.3"
+# Decides when help, errors and diagnostics are colored, from the options and the environment.
+console-colors = { version = "0.3", features = ["clap"] }
 
 [dev-dependencies]
-assert_cmd = "2"
-predicates = "3"
-tempfile = "3"
-insta = { version = "1", features = ["filters"] }
-rstest = "0.29"
-pretty_assertions = "1"
+# Add the test helpers the project needs, for example `cargo add --dev rstest`.
 
 [build-dependencies]
-# Same derive feature as [dependencies]' `clap`, since build.rs recompiles
-# src/cli.rs from scratch rather than linking against the library crate.
+# Same features as [dependencies]' `clap` and `console-colors`, since build.rs
+# recompiles src/cli.rs from scratch rather than linking against the library crate.
 clap = { version = "4", features = ["derive", "env", "wrap_help"] }
 clap_mangen = { version = "0.3", features = ["env"] }
 clap_complete = "4"
+console-colors = { version = "0.3", features = ["clap"] }
