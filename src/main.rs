@@ -18,6 +18,7 @@ mod cleaner;
 mod cli;
 mod config;
 mod duration;
+mod fatal;
 mod forge;
 mod git;
 mod message;
@@ -40,7 +41,7 @@ use anyhow::{Context, Result};
 use console_colors::{Stream, detect_stream};
 
 use cli::{Cli, Command, ConfigAction};
-use git::{GitCommandError, GitErrorKind};
+use message::Message;
 use report::Report;
 
 fn main() -> ExitCode {
@@ -65,14 +66,10 @@ fn main() -> ExitCode {
     } {
         Ok(true) => {}
         Ok(false) => {
-            let err = anyhow::anyhow!(
-                "Not a git repository (or any of the parent directories). Run git wipe from inside a repository."
-            );
-            if cli.json {
-                emit_fatal_json(&cli, &git, &err);
-            } else {
-                ui.error(&err.to_string());
-            }
+            let err = Message::new("Not a git repository (or any of the parent directories)")
+                .help(". ", "Run git wipe from inside a repository.")
+                .into();
+            fail(&ui, &cli, &git, &err);
             return ExitCode::FAILURE;
         }
         Err(err) => {
@@ -137,7 +134,7 @@ fn fail(ui: &ui::Ui, cli: &Cli, git: &git::Git, err: &anyhow::Error) {
     if cli.json {
         emit_fatal_json(cli, git, err);
     } else {
-        report_error(ui, err);
+        ui.fatal(err);
     }
 }
 
@@ -221,45 +218,6 @@ fn is_cancelled(err: &anyhow::Error) -> bool {
             .downcast_ref::<std::io::Error>()
             .is_some_and(|io_err| io_err.kind() == std::io::ErrorKind::Interrupted)
     })
-}
-
-/// Render an `anyhow::Error` chain using the same UI styling as the rest of
-/// the CLI, without ever printing a Rust stack backtrace.
-///
-/// When the root cause is a [`GitCommandError`] classified as a network or
-/// auth failure, the headline gets a matching prefix so users can tell at a
-/// glance "this is my network, not a bug". The classification itself is the
-/// [`GitErrorKind`] computed once when the command fails, which
-/// [`ui::Ui::report_failure`] reads too, so every failure path agrees on *what*
-/// went wrong. The wording differs on purpose: `report_failure` words a
-/// per-item failure ("cannot delete x"), whereas this renders a fatal error
-/// that has no target, and forge errors ([`forge::ForgeError`]) read as the
-/// tail of a warning sentence, hence their lower case.
-fn report_error(ui: &ui::Ui, err: &anyhow::Error) {
-    let headline = match err.downcast_ref::<GitCommandError>().map(|gerr| gerr.kind) {
-        Some(GitErrorKind::Network) => {
-            format!("Network error: {}", short_cause(err))
-        }
-        Some(GitErrorKind::Auth) => {
-            format!("Authentication error: {}", short_cause(err))
-        }
-        _ => message::terminal_error(err.as_ref()),
-    };
-
-    ui.error(&headline);
-
-    // Print the rest of the causal chain (skipping the headline we already
-    // rendered). Each cause is dimmed for readability.
-    for cause in err.chain().skip(1) {
-        ui.muted(&format!("  caused by: {}", message::terminal_error(cause)));
-    }
-}
-
-/// Short, single-line cause of a git failure, when the error is one.
-fn short_cause(err: &anyhow::Error) -> String {
-    err.downcast_ref::<GitCommandError>()
-        .map(|gerr| gerr.short_cause().to_string())
-        .unwrap_or_else(|| err.to_string())
 }
 
 /// Missing lookups exit unsuccessfully without being rendered as fatal failures.
@@ -610,9 +568,9 @@ fn handle_clean(git: &git::Git, ui: &ui::Ui, cli: &Cli) -> Result<()> {
     // rather than inventing a configuration.
     let cfg = if cli.json {
         config::load_configured(git)?.ok_or_else(|| {
-            anyhow::anyhow!(
-                "git-wipe is not configured in this repository. \
-                 Run `git wipe setup` interactively to complete the setup wizard."
+            Message::new("git-wipe is not configured in this repository").help(
+                ". ",
+                "Run `git wipe setup` interactively to complete the setup wizard.",
             )
         })?
     } else if cli.dry_run {
@@ -885,40 +843,6 @@ mod tests {
     }
 
     #[test]
-    fn report_error_runs_for_network_kind() {
-        let ui = ui::Ui::new();
-        report_error(
-            &ui,
-            &git_err(
-                GitErrorKind::Network,
-                "ssh: connect to host github.com port 22: No route to host",
-            ),
-        );
-    }
-
-    #[test]
-    fn report_error_runs_for_auth_kind() {
-        let ui = ui::Ui::new();
-        report_error(
-            &ui,
-            &git_err(GitErrorKind::Auth, "Permission denied (publickey)."),
-        );
-    }
-
-    #[test]
-    fn report_error_runs_for_other_kind() {
-        let ui = ui::Ui::new();
-        report_error(&ui, &git_err(GitErrorKind::Other, "fatal: bad refspec"));
-    }
-
-    #[test]
-    fn report_error_runs_for_plain_anyhow() {
-        let ui = ui::Ui::new();
-        let err = anyhow::anyhow!("top").context("inner").context("outer");
-        report_error(&ui, &err);
-    }
-
-    #[test]
     fn is_cancelled_detects_interrupted_io_error() {
         let err = anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::Interrupted));
         assert!(is_cancelled(&err));
@@ -952,7 +876,7 @@ mod tests {
     fn fail_renders_text_or_json_without_panicking() {
         let ui = ui::Ui::new();
         let err = git_err(GitErrorKind::Auth, "fatal: Authentication failed");
-        // Text mode: goes through report_error on stderr.
+        // Text mode: goes through `fatal::render` on stderr.
         let git = git::Git::new(false);
         fail(&ui, &Cli::parse_from(["git-wipe"]), &git, &err);
         // JSON mode: an error document on stdout.

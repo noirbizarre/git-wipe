@@ -1601,7 +1601,7 @@ fn deletion_remotes(
                 available.contains(remote),
                 Message::new("unknown remote ")
                     .value(remote)
-                    .text("; run `git remote` to list available remotes")
+                    .help("; ", "run `git remote` to list available remotes")
             );
             // Repeated names must not cause duplicate deletion attempts.
             if !selected.contains(remote) {
@@ -1613,9 +1613,12 @@ fn deletion_remotes(
     if config.no_remote == Some(true) {
         anyhow::ensure!(
             !opts.remote_only,
-            "--remote-only cannot run because wipe.noremote disables remote deletion. \
-             Pass --remote <NAME> to override it for this run, or run \
-             `git wipe config set noremote false` to enable it locally."
+            Message::new("--remote-only cannot run because wipe.noremote disables remote deletion")
+                .help(
+                    ". ",
+                    "Pass --remote <NAME> to override it for this run, or run \
+                 `git wipe config set noremote false` to enable it locally."
+                )
         );
         return Ok(None);
     }

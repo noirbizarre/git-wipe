@@ -526,6 +526,8 @@ dependencies = [
  "ctor",
  "globset",
  "indicatif",
+ "miette",
+ "miette-console",
  "nix 0.32.0",
  "portable-pty",
  "predicates",
@@ -803,6 +805,20 @@ dependencies = [
  "cfg-if",
  "miette-derive",
  "unicode-width 0.1.14",
+]
+
+[[package]]
+name = "miette-console"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cc6f7d3bbbcbdd1db5ab957768012dbea397929666d68b5df8618f29cb529e17"
+dependencies = [
+ "console",
+ "console-colors",
+ "miette",
+ "supports-hyperlinks",
+ "supports-unicode",
+ "textwrap",
 ]
 
 [[package]]
@@ -1198,6 +1214,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
+name = "supports-hyperlinks"
+version = "3.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e396b6523b11ccb83120b115a0b7366de372751aa6edf19844dfb13a6af97e91"
+
+[[package]]
+name = "supports-unicode"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b7401a30af6cb5818bb64852270bb722533397edcfc7344954a38f420819ece2"
+
+[[package]]
 name = "syn"
 version = "2.0.119"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1248,6 +1276,15 @@ name = "termtree"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f50febec83f5ee1df3015341d8bd429f2d1cc62bcba7ea2076759d315084683"
+
+[[package]]
+name = "textwrap"
+version = "0.16.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6ecfad6c3abc80a577f2b91c1e412ee57e7a060d430b553c1b0c940974ebcd49"
+dependencies = [
+ "unicode-width 0.2.3",
+]
 
 [[package]]
 name = "thiserror"

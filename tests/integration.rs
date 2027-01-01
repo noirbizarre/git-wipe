@@ -547,6 +547,48 @@ fn output_in_terminal(
     (success, output.replace("\r\n", "\n"))
 }
 
+/// How a fatal report shows `value` in `text`: without color, only backticks tell it apart.
+#[cfg(unix)]
+fn reported(text: &str, value: &str, colored: bool) -> String {
+    if colored {
+        text.to_string()
+    } else {
+        text.replace(value, &format!("`{value}`"))
+    }
+}
+
+#[test]
+fn redirected_fatal_reports_separate_the_advice_and_do_not_wrap() {
+    let dir = init_repo();
+    configure(&dir);
+    // Longer than the 80 columns assumed when there is no terminal.
+    let remote = format!("{} missing", "long name ".repeat(10));
+    let args = ["--remote", &remote];
+    let (output, streams) = captured(dir.path(), &args, &[]);
+    assert!(!output.status.success());
+    assert_eq!(streams, [false, false]);
+    let text = String::from_utf8(output.stderr).unwrap();
+    let lines: Vec<_> = text.lines().collect();
+    assert_eq!(lines.len(), 2, "{text}");
+    assert!(
+        lines[0].ends_with(&format!("unknown remote `{remote}`")),
+        "{text}"
+    );
+    assert_eq!(
+        lines[1],
+        "  help: run `git remote` to list available remotes"
+    );
+
+    for (option, env, colored) in [
+        ("--color", ("NO_COLOR", "1"), true),
+        ("--no-color", ("FORCE_COLOR", "1"), false),
+    ] {
+        let (output, streams) = captured(dir.path(), &["--remote", "missing", option], &[env]);
+        assert!(!output.status.success());
+        assert_eq!(streams, [false, colored], "{output:?}");
+    }
+}
+
 #[test]
 #[cfg(unix)]
 fn diagnostics_keep_their_colors_when_only_stderr_is_a_terminal() {
@@ -565,7 +607,7 @@ fn diagnostics_keep_their_colors_when_only_stderr_is_a_terminal() {
         (
             vec!["--remote", "missing"],
             "missing",
-            "unknown remote missing;",
+            "unknown remote missing",
             false,
         ),
     ] {
@@ -603,8 +645,9 @@ fn diagnostics_keep_their_colors_when_only_stderr_is_a_terminal() {
             reader.read_until(0, &mut bytes).unwrap();
             assert_eq!(bytes.pop(), Some(0));
             let text = String::from_utf8(bytes).unwrap();
+            let expected = reported(expected, value, !no_color);
             assert!(
-                console::strip_ansi_codes(&text).contains(expected),
+                console::strip_ansi_codes(&text).contains(&expected),
                 "{text:?}"
             );
             assert_eq!(
@@ -618,7 +661,7 @@ fn diagnostics_keep_their_colors_when_only_stderr_is_a_terminal() {
 
 #[test]
 #[cfg(unix)]
-fn terminal_diagnostics_color_values_without_quotes_and_keep_json_plain() {
+fn fatal_reports_color_values_or_quote_them_and_keep_json_plain() {
     let dir = init_repo();
     configure(&dir);
     for (args, value, expected) in [
@@ -645,7 +688,7 @@ fn terminal_diagnostics_color_values_without_quotes_and_keep_json_plain() {
         (
             vec!["--remote", "missing"],
             "missing",
-            "unknown remote missing;",
+            "unknown remote missing",
         ),
         (
             vec![
@@ -656,7 +699,7 @@ fn terminal_diagnostics_color_values_without_quotes_and_keep_json_plain() {
                 "--no-pull",
             ],
             "not-a-repository",
-            "invalid forge repository not-a-repository:",
+            "invalid forge repository not-a-repository",
         ),
     ] {
         for no_color in [false, true] {
@@ -667,7 +710,8 @@ fn terminal_diagnostics_color_values_without_quotes_and_keep_json_plain() {
             let (success, text) = output_in_terminal(dir.path(), &args, &[("FORCE_COLOR", "1")]);
             assert!(!success, "{args:?}: {text:?}");
             let plain = console::strip_ansi_codes(&text);
-            assert!(plain.contains(expected), "{args:?}: {plain}");
+            let expected = reported(expected, value, !no_color);
+            assert!(plain.contains(&expected), "{args:?}: {plain}");
             assert!(!plain.contains(&format!("'{value}'")), "{plain}");
             assert_eq!(
                 text.contains(&format!("\x1b[36m{value}\x1b[0m")),
@@ -2292,10 +2336,18 @@ fn invalid_remote_deletion_overrides_fail_before_fetching_or_deleting_local_bran
         &["update-ref", "-d", "refs/remotes/origin/feature/done"],
     );
     for (args, expected) in [
-        (vec!["--remote-only"], "wipe.noremote"),
-        (vec!["--remote", "missing"], "unknown remote missing"),
+        (
+            vec!["--remote-only"],
+            ["wipe.noremote disables", "wipe.noremote disables"],
+        ),
+        (
+            vec!["--remote", "missing"],
+            ["unknown remote `missing`", "unknown remote missing"],
+        ),
     ] {
         for json in [false, true] {
+            // JSON consumers get the plain text, without the backticks of the report.
+            let expected = expected[usize::from(json)];
             let mut command = Command::cargo_bin("git-wipe").unwrap();
             command.current_dir(&work).args(["--yes"]).args(&args);
             if json {

@@ -32,6 +32,7 @@ src/
 ├── worktrees.rs    discovery of linked worktrees, including orphans
 ├── status.rs       read-only inventory behind `git wipe status`
 ├── git.rs          the typed wrapper every git invocation goes through
+├── fatal.rs        reports for the errors that stop a run
 ├── forge/          forge-backed merge detection (GitHub, GitLab, Gitea, Forgejo)
 ├── user_command.rs configured deletion commands and hooks
 ├── process.rs      cwd protection for worktrees
@@ -60,10 +61,12 @@ code is worse than none.
 **Errors are actionable.** Modules return `anyhow::Result`. A message must
 carry the two things the user does not already know: what specifically failed,
 and what to do about it. Build user-facing text with `Message` so that values
-such as branch names and paths are highlighted in the terminal. Where a caller
+such as branch names and paths are highlighted in the terminal, and give it the
+advice with `Message::help` so that fatal reports show it on its own line. Where a caller
 has to react to the kind of failure (`GitCommandError`, `ForgeError`), define a
 typed error, with `thiserror` unless its message needs its own rendering code.
-`main.rs` renders the error chain in `report_error`.
+`fatal.rs` renders the error chain with `miette-console`.
+`console-colors` decides when to color.
 
 **Test names are sentences.** `an_unchanged_input_produces_no_output`, not
 `test_run_2`. The name should say what would be broken if it failed.

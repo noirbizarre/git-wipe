@@ -9,10 +9,19 @@ use std::path::Path;
 pub struct Message {
     plain: String,
     values: Vec<(Range<usize>, ValueStyle)>,
+    /// Where the text before the advice ends, and where the advice starts.
+    help: Option<Range<usize>>,
+}
+
+/// A piece of a [`Message`], as the terminal shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Part {
+    Text(String),
+    Value(ValueStyle, String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ValueStyle {
+pub enum ValueStyle {
     Cyan,
     Yellow,
     /// A path: absolute in the plain text, `~`-shortened in the terminal.
@@ -24,6 +33,7 @@ impl Message {
         Self {
             plain: text.into(),
             values: Vec::new(),
+            help: None,
         }
     }
 
@@ -60,6 +70,15 @@ impl Message {
         self
     }
 
+    /// Append what the user can do about it. Fatal reports show it on its own line;
+    /// everywhere else, including JSON, `separator` joins it to the text.
+    pub fn help(mut self, separator: &str, text: impl fmt::Display) -> Self {
+        let end = self.plain.len();
+        self = self.text(separator);
+        self.help = Some(end..self.plain.len());
+        self.text(text)
+    }
+
     pub fn append(mut self, other: &Self) -> Self {
         // Nested forge diagnostics must keep their value spans after the surrounding prefix grows.
         let offset = self.plain.len();
@@ -74,28 +93,57 @@ impl Message {
     }
 
     pub fn terminal(&self) -> String {
-        let mut rendered = String::new();
-        let mut end = 0;
+        self.parts()
+            .into_iter()
+            .map(|part| match part {
+                Part::Text(text) => text,
+                Part::Value(color, text) => {
+                    // Diagnostics go to stderr even when stdout is redirected to a file or pipe.
+                    let value = console::style(text).for_stderr();
+                    match color {
+                        ValueStyle::Cyan | ValueStyle::Path => value.cyan(),
+                        ValueStyle::Yellow => value.yellow(),
+                    }
+                    .to_string()
+                }
+            })
+            .collect()
+    }
+
+    /// The whole message, advice included.
+    pub fn parts(&self) -> Vec<Part> {
+        self.parts_in(0..self.plain.len())
+    }
+
+    /// The message and its advice, without what separates them.
+    pub fn parts_and_help(&self) -> (Vec<Part>, Option<Vec<Part>>) {
+        match &self.help {
+            Some(separator) => (
+                self.parts_in(0..separator.start),
+                Some(self.parts_in(separator.end..self.plain.len())),
+            ),
+            None => (self.parts(), None),
+        }
+    }
+
+    fn parts_in(&self, within: Range<usize>) -> Vec<Part> {
+        let mut parts = Vec::new();
+        let mut end = within.start;
         for (range, color) in &self.values {
-            rendered.push_str(&self.plain[end..range.start]);
-            // Diagnostics go to stderr even when stdout is redirected to a file or pipe.
+            if range.start < within.start || range.end > within.end {
+                continue;
+            }
+            parts.push(Part::Text(self.plain[end..range.start].to_string()));
             let plain = &self.plain[range.clone()];
             let text = match color {
                 ValueStyle::Path => crate::ui::tilde_path(Path::new(plain)),
                 ValueStyle::Cyan | ValueStyle::Yellow => plain.to_string(),
             };
-            let value = console::style(text).for_stderr();
-            rendered.push_str(
-                &match color {
-                    ValueStyle::Cyan | ValueStyle::Path => value.cyan(),
-                    ValueStyle::Yellow => value.yellow(),
-                }
-                .to_string(),
-            );
+            parts.push(Part::Value(*color, text));
             end = range.end;
         }
-        rendered.push_str(&self.plain[end..]);
-        rendered
+        parts.push(Part::Text(self.plain[end..within.end].to_string()));
+        parts
     }
 
     /// Preserve the source as an actual error so terminal rendering need not parse its text.
@@ -185,15 +233,18 @@ pub fn causes(error: &anyhow::Error) -> Vec<String> {
         .collect()
 }
 
+/// The message carried by one of our own errors, with its highlight spans.
+pub fn structured<'a>(error: &'a (dyn std::error::Error + 'static)) -> Option<&'a Message> {
+    error.downcast_ref::<Message>().or_else(|| {
+        error
+            .downcast_ref::<MessageContext>()
+            .map(|context| &context.message)
+    })
+}
+
 /// Foreign errors remain verbatim; only our structured diagnostics carry highlight spans.
 pub fn terminal_error(error: &(dyn std::error::Error + 'static)) -> String {
-    if let Some(message) = error.downcast_ref::<Message>() {
-        message.terminal()
-    } else if let Some(context) = error.downcast_ref::<MessageContext>() {
-        context.message.terminal()
-    } else {
-        error.to_string()
-    }
+    structured(error).map_or_else(|| error.to_string(), Message::terminal)
 }
 
 #[cfg(test)]

@@ -1828,9 +1828,14 @@ impl Git {
                 if let (Some(value), ConfigWriteScope::Local) = (value, scope)
                     && self.config_get_all(key)?.iter().any(|v| v == value)
                 {
-                    anyhow::bail!(
-                        "{key} = {value} is inherited, not repository-local; use `git config --show-origin --get-all {key}` to locate and edit its source"
-                    );
+                    return Err(crate::message::Message::new(format!(
+                        "{key} = {value} is inherited, not repository-local"
+                    ))
+                    .help(
+                        "; ",
+                        format!("use `git config --show-origin --get-all {key}` to locate and edit its source"),
+                    )
+                    .into());
                 }
                 Ok(())
             }
