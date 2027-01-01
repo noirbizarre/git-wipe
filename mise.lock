@@ -68,20 +68,16 @@ url = "https://github.com/cargo-bins/cargo-binstall/releases/download/v1.31.0/ca
 url_api = "https://api.github.com/repos/cargo-bins/cargo-binstall/releases/assets/911789675"
 provenance = "github-attestations"
 
-[[tools."cargo:cargo-insta"]]
-version = "1.49.0"
-backend = "cargo:cargo-insta"
-
 [[tools."cargo:cargo-llvm-cov"]]
 version = "0.9.4"
 backend = "cargo:cargo-llvm-cov"
 
 [[tools."cargo:cargo-nextest"]]
-version = "0.9.154"
+version = "0.9.155"
 backend = "cargo:cargo-nextest"
 
 [[tools."cargo:git-tpl"]]
-version = "0.20.1"
+version = "0.21.0"
 backend = "cargo:git-tpl"
 
 [[tools."cargo:resvg"]]
